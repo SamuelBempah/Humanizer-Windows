@@ -1,5 +1,10 @@
 name: build-windows
-on: { workflow_dispatch: {}, push: { tags: ["v*"] } }
+on:
+  workflow_dispatch: {}
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -10,6 +15,12 @@ jobs:
       - run: pip install -r requirements.txt pyinstaller
       - run: pyinstaller --onefile --windowed --name Humanizer --add-data "data;data" --noconfirm humanizer.py
       - run: pyinstaller --onefile --name humanizer-cli --add-data "data;data" --noconfirm humanizer.py
+      - name: Checksums (the in-app updater refuses files without a matching hash)
+        shell: pwsh
+        run: |
+          $out = foreach ($f in "Humanizer.exe","humanizer-cli.exe") { "$((Get-FileHash "dist\$f" -Algorithm SHA256).Hash.ToLower())  $f" }
+          $out | Set-Content -Encoding ascii dist\SHA256SUMS.txt
+          Get-Content dist\SHA256SUMS.txt
       - name: Per-user installer (no admin needed to run it)
         run: |
           choco install innosetup -y --no-progress
@@ -21,4 +32,15 @@ jobs:
           path: |
             dist/Humanizer.exe
             dist/humanizer-cli.exe
+            dist/SHA256SUMS.txt
             Output/Humanizer-Setup.exe
+      - name: Publish release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Humanizer.exe
+            dist/humanizer-cli.exe
+            dist/SHA256SUMS.txt
+            Output/Humanizer-Setup.exe
+          generate_release_notes: true

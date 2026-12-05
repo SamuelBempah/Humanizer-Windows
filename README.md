@@ -13,8 +13,21 @@ Run `Humanizer.exe` from anywhere (Downloads, a USB stick). Settings live in `%A
 `Humanizer-Setup.exe` is an optional per-user installer (Start menu shortcut, still no admin).
 Unsigned exes can trigger Windows SmartScreen ("More info" -> "Run anyway") or antivirus false positives.
 
+## Review screen (v2.1)
+Open a document: it is shown with AI-likely paragraphs highlighted (red = very likely, yellow = likely), and a list on the
+right ranks them. Each row has **Humanize** and **Undo**; click a row or a paragraph to jump between them.
+**Open highlighted copy in Word** writes `name.review.docx` with highlights plus a Word comment (rank + score) on each
+flagged paragraph and opens it in Word. **Save humanized document** writes the final file (untouched paragraphs keep
+their formatting).
+
+## Updates
+The exe checks GitHub Releases at startup and offers **Update now**. It downloads the new exe, verifies its SHA-256
+against `SHA256SUMS.txt`, swaps it in place (no admin) and restarts. Turn off with `{"check_updates": false}` in
+`%APPDATA%\Humanizer\config.json`. Manual: Tools > Check for updates, or `humanizer-cli.exe --update`.
+To publish a release: bump `VERSION` in `humanizer.py`, then `git tag v2.2.0 && git push origin v2.2.0`.
+
 ## Use
-Window: pick file -> Check only / Humanize. Command line:
+Command line:
 
     humanizer-cli.exe essay.docx -o essay.out.docx --target 0.2
     humanizer-cli.exe essay.pdf --detect-only

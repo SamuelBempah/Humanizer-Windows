@@ -31,6 +31,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 APP = "Humanizer"
+VERSION = "2.1.0"
+REPO = "SamuelBempah/Humanizer-Windows"
 SENT_RE = re.compile(r'(?<=[.!?])\s+(?=[A-Z"“(\[§])')
 WORD_RE = re.compile(r"[A-Za-z']+")
 def sentences(t): return [s for s in SENT_RE.split(t.strip()) if s]
@@ -127,19 +129,24 @@ def load(path: Path) -> Doc:
     t = path.read_text(errors="ignore")
     return Doc(path, "txt", [p.strip() for p in re.split(r"\n\s*\n", t) if p.strip()])
 
-def save(doc: Doc, new_paras, out: Path):
-    if doc.refs and out.suffix.lower() == doc.path.suffix.lower():
-        for ref, txt in zip(doc.refs, new_paras):
-            if doc.kind == "docx":
-                if ref.runs:
-                    ref.runs[0].text = txt
-                    for r in ref.runs[1:]: r.text = ""
-                else: ref.text = txt
-            elif doc.kind == "pptx":
+def apply_paras(doc: Doc, new_paras):
+    """Write changed paragraphs back into the loaded document object (untouched ones keep their formatting)."""
+    for ref, old, txt in zip(doc.refs, doc.paras, new_paras):
+        if txt == old: continue
+        if doc.kind == "docx":
+            if ref.runs:
                 ref.runs[0].text = txt
                 for r in ref.runs[1:]: r.text = ""
-            elif doc.kind == "xlsx": ref.value = txt
-            elif doc.kind == "html": ref.string = txt
+            else: ref.text = txt
+        elif doc.kind == "pptx":
+            ref.runs[0].text = txt
+            for r in ref.runs[1:]: r.text = ""
+        elif doc.kind == "xlsx": ref.value = txt
+        elif doc.kind == "html": ref.string = txt
+
+def save(doc: Doc, new_paras, out: Path):
+    if doc.refs and out.suffix.lower() == doc.path.suffix.lower():
+        apply_paras(doc, new_paras)
         if doc.kind == "html": out.write_text(str(doc.handle))
         else: doc.handle.save(out)
     elif out.suffix.lower() == ".docx":
@@ -642,83 +649,363 @@ def make_opts(**kw):
              detectors=[], external_passes=2, min_words=12, detect_only=False, seed=0, report=None)
     d.update(kw); return SimpleNamespace(**d)
 
+# ============================================================ UPDATER (exe only)
+def _vt(v): return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+
+def check_update():
+    """Return the latest GitHub release dict if newer than VERSION, else None."""
+    import requests
+    r = requests.get(f"https://api.github.com/repos/{REPO}/releases/latest", timeout=10,
+                     headers={"Accept": "application/vnd.github+json"})
+    if r.status_code != 200: return None
+    j = r.json()
+    return j if _vt(j.get("tag_name", "0")) > _vt(VERSION) else None
+
+def cleanup_old():
+    if getattr(sys, "frozen", False):
+        try: Path(sys.executable).with_suffix(".old").unlink(missing_ok=True)
+        except OSError: pass
+
+def apply_update(rel, log=print):
+    """Download this exe's new version from the release, verify SHA-256, swap it in place."""
+    import hashlib, requests
+    if not getattr(sys, "frozen", False):
+        raise RuntimeError("Running from source - update with `git pull` instead.")
+    exe = Path(sys.executable)
+    assets = {a["name"].lower(): a for a in rel.get("assets", [])}
+    a, sums = assets.get(exe.name.lower()), assets.get("sha256sums.txt")
+    if not a or not sums: raise RuntimeError(f"Release has no verified build of {exe.name}.")
+    want = None
+    for line in requests.get(sums["browser_download_url"], timeout=30).text.splitlines():
+        h, _, n = line.strip().partition("  ")
+        if n.strip().lower() == exe.name.lower(): want = h.lower()
+    if not want: raise RuntimeError("No checksum published for this file - refusing to update.")
+    new = exe.with_suffix(".new"); h = hashlib.sha256(); log(f"Downloading {rel['tag_name']} ...")
+    with requests.get(a["browser_download_url"], stream=True, timeout=60) as r:
+        r.raise_for_status()
+        with open(new, "wb") as f:
+            for chunk in r.iter_content(1 << 20): f.write(chunk); h.update(chunk)
+    if h.hexdigest() != want:
+        new.unlink(missing_ok=True); raise RuntimeError("Checksum mismatch - update discarded.")
+    old = exe.with_suffix(".old"); old.unlink(missing_ok=True)
+    os.replace(exe, old); os.replace(new, exe)       # a running exe can be renamed, not overwritten
+    log("Update installed."); return exe
+
+def restart_self():
+    import subprocess
+    env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
+    subprocess.Popen([sys.executable] + sys.argv[1:], env=env, close_fds=True)
+    os._exit(0)
+
+def open_external(path):
+    import subprocess
+    if sys.platform.startswith("win"): os.startfile(str(path))
+    elif sys.platform == "darwin": subprocess.Popen(["open", str(path)])
+    else: subprocess.Popen(["xdg-open", str(path)])
+
+# ===================================================== REVIEW MODEL (used by the GUI)
+class Review:
+    """A document opened for review: per-paragraph scores, rank, humanize / undo, export."""
+    def __init__(self, path, o):
+        self.o, self.path = o, Path(path)
+        self.doc = load(self.path)
+        self.orig, self.cur = list(self.doc.paras), list(self.doc.paras)
+        self.hist = {i: [] for i in range(len(self.orig))}; self.clicks = Counter()
+        self.scores = [self._score(p) for p in self.cur]
+    def _score(self, p): return local_score(p) if len(words(p)) >= self.o.min_words else 0.0
+    def eligible(self, i): return len(words(self.cur[i])) >= self.o.min_words
+    def ranked(self):
+        return sorted((i for i in range(len(self.cur)) if self.eligible(i)), key=lambda i: -self.scores[i])
+    def flagged(self): return [i for i in self.ranked() if self.scores[i] > self.o.target]
+    def whole(self): return local_score("\n\n".join(self.cur))
+    def humanize(self, i):
+        o = SimpleNamespace(**vars(self.o)); self.clicks[i] += 1; o.seed = self.clicks[i]
+        o.local_target = max(0.02, min(o.target, self.scores[i] - 0.08))
+        new, _, after = humanize_paragraph(self.orig[i], self.cur[i], o)
+        if new == self.cur[i]: return False
+        self.hist[i].append((self.cur[i], self.scores[i])); self.cur[i], self.scores[i] = new, after["local"]
+        return True
+    def undo(self, i):
+        if self.hist[i]: self.cur[i], self.scores[i] = self.hist[i].pop(); return True
+        return False
+    def save(self, out): save(self.doc, self.cur, Path(out))
+    def export_review(self, out):
+        """Copy of the document with AI-likely paragraphs highlighted (pink >= 0.5, yellow above target)
+        and a Word comment carrying the rank and score on each."""
+        import docx
+        from docx.enum.text import WD_COLOR_INDEX as C
+        rank = {i: r + 1 for r, i in enumerate(self.ranked())}
+        if self.doc.kind == "docx":
+            d = load(self.path); apply_paras(d, self.cur); runs_of = lambda i: d.refs[i].runs; handle = d.handle
+        else:
+            handle = docx.Document(); ps = [handle.add_paragraph(p) for p in self.cur]
+            for p in ps:
+                if not p.runs: p.add_run("")
+            runs_of = lambda i: ps[i].runs
+        for i in self.ranked():
+            s = self.scores[i]
+            if s <= self.o.target: continue
+            runs = runs_of(i)
+            for r in runs: r.font.highlight_color = C.PINK if s >= 0.5 else C.YELLOW
+            try:
+                if runs: handle.add_comment(runs=runs, author="Humanizer", initials="HZ",
+                    text=f"AI-likelihood {s:.2f} - rank #{rank[i]} of {len(rank)} ({'high' if s >= 0.5 else 'moderate'})")
+            except Exception: pass
+        handle.save(out)
+
 # =================================================================== GUI
-def run_gui():
+def run_gui(_test=None, _open=None):
     import tkinter as tk
     from tkinter import filedialog, messagebox, simpledialog, ttk
-    root = tk.Tk(); root.title("Humanizer"); root.geometry("820x620")
-    q = queue.Queue(); busy = threading.Event()
-    v_in, v_out = tk.StringVar(), tk.StringVar()
-    v_target, v_cand = tk.DoubleVar(value=0.25), tk.IntVar(value=10)
-    v_det = {k: tk.BooleanVar(value=False) for k in EXTERNAL}
-    f = ttk.Frame(root, padding=10); f.pack(fill="both", expand=True)
-    ttk.Label(f, text="Document (docx, pdf, pptx, xlsx, html, epub, odt, rtf, txt, md...)").grid(row=0, column=0, columnspan=3, sticky="w")
-    ttk.Entry(f, textvariable=v_in).grid(row=1, column=0, columnspan=2, sticky="ew")
-    def pick_in():
-        p = filedialog.askopenfilename()
-        if p: v_in.set(p); v_out.set(str(Path(p).with_name(Path(p).stem + ".humanized" + (Path(p).suffix if Path(p).suffix.lower() in (".docx", ".pptx", ".xlsx", ".html", ".htm", ".txt", ".md") else ".docx"))))
-    ttk.Button(f, text="Browse...", command=pick_in).grid(row=1, column=2, padx=4)
-    ttk.Label(f, text="Save result as").grid(row=2, column=0, sticky="w", pady=(8, 0))
-    ttk.Entry(f, textvariable=v_out).grid(row=3, column=0, columnspan=2, sticky="ew")
-    ttk.Button(f, text="Browse...", command=lambda: v_out.set(filedialog.asksaveasfilename() or v_out.get())).grid(row=3, column=2, padx=4)
-    ttk.Label(f, text="Target AI score (lower = stricter)").grid(row=4, column=0, sticky="w", pady=(8, 0))
-    ttk.Scale(f, from_=0.05, to=0.6, variable=v_target, command=lambda _: lbl.config(text=f"{v_target.get():.2f}")).grid(row=5, column=0, sticky="ew")
-    lbl = ttk.Label(f, text="0.25"); lbl.grid(row=5, column=1, sticky="w", padx=6)
-    ttk.Label(f, text="Rewrite attempts per paragraph").grid(row=6, column=0, sticky="w", pady=(8, 0))
-    ttk.Spinbox(f, from_=2, to=40, textvariable=v_cand, width=6).grid(row=7, column=0, sticky="w")
-    df = ttk.LabelFrame(f, text="Also check with real detectors (needs API keys)"); df.grid(row=8, column=0, columnspan=3, sticky="ew", pady=8)
-    for i, k in enumerate(EXTERNAL): ttk.Checkbutton(df, text=k, variable=v_det[k]).grid(row=0, column=i, padx=8)
+    HIGH, MID, SEL = "#ffc4c4", "#ffe9a0", "#9ec9ff"
+    root = tk.Tk(); root.title(f"Humanizer {VERSION}"); root.geometry("1260x780"); root.minsize(980, 560)
+    q = queue.Queue()
+    S = {"rev": None, "sel": None, "touched": set(), "busy": False, "rel": None}
+    v_target, v_all = tk.DoubleVar(value=0.25), tk.BooleanVar(value=False)
+    v_status = tk.StringVar(value="Open a document to begin.")
+
+    def opts(): return make_opts(target=round(v_target.get(), 2))
+    def band(s): return "high" if s >= 0.5 else "mid" if s > v_target.get() else None
+    def color(s): return "#d9534f" if s >= 0.5 else "#f0ad4e" if s > v_target.get() else "#5cb85c"
+    def call(fn): q.put(("call", fn))
+    def run_bg(fn, then=None, busy_msg=None):
+        if S["busy"]: return
+        S["busy"] = True
+        if busy_msg: v_status.set(busy_msg)
+        def t():
+            err = None; res = None
+            try: res = fn()
+            except BaseException as e: err = e
+            def fin():
+                S["busy"] = False
+                if err: messagebox.showerror("Humanizer", str(err)); refresh(); return
+                if then: then(res)
+            call(fin)
+        threading.Thread(target=t, daemon=True).start()
+
+    # ---- menu
+    mb = tk.Menu(root); root.config(menu=mb)
+    fm = tk.Menu(mb, tearoff=0); mb.add_cascade(label="File", menu=fm)
+    tm = tk.Menu(mb, tearoff=0); mb.add_cascade(label="Tools", menu=tm)
+    hm = tk.Menu(mb, tearoff=0); mb.add_cascade(label="Help", menu=hm)
+
+    # ---- top bar
+    top = ttk.Frame(root, padding=(8, 6)); top.pack(fill="x")
+    ttk.Button(top, text="Open document...", command=lambda: open_doc()).pack(side="left")
+    path_lbl = ttk.Label(top, text="", font=("Segoe UI", 10, "bold")); path_lbl.pack(side="left", padx=10)
+    ttk.Button(top, text="Re-scan", command=lambda: rescan()).pack(side="right")
+    t_lbl = ttk.Label(top, text="0.25", width=5); t_lbl.pack(side="right")
+    ttk.Scale(top, from_=0.05, to=0.6, variable=v_target, length=160,
+              command=lambda _=None: (t_lbl.config(text=f"{v_target.get():.2f}"), S["rev"] and refresh())).pack(side="right")
+    ttk.Label(top, text="Flag above AI score:").pack(side="right", padx=(0, 6))
+    banner = tk.Frame(root, bg="#dff0d8")
+    b_lbl = tk.Label(banner, bg="#dff0d8"); b_lbl.pack(side="left", padx=10, pady=4)
+    b_btn = ttk.Button(banner, text="Update now"); b_btn.pack(side="left")
+    ttk.Button(banner, text="Later", command=banner.pack_forget).pack(side="left", padx=6)
+
+    # ---- bottom bar (packed before the panes so it never gets squeezed out)
+    bot = ttk.Frame(root, padding=(8, 6)); bot.pack(side="bottom", fill="x")
+    ttk.Button(bot, text="Humanize all flagged", command=lambda: humanize_all()).pack(side="left")
+    ttk.Button(bot, text="Open highlighted copy in Word", command=lambda: export_open()).pack(side="left", padx=6)
+    ttk.Button(bot, text="Save humanized document...", command=lambda: save_doc()).pack(side="left")
+    ttk.Button(bot, text="Check with real detectors", command=lambda: real_check()).pack(side="left", padx=6)
+    ttk.Label(bot, textvariable=v_status).pack(side="right")
+
+    # ---- panes
+    paned = ttk.PanedWindow(root, orient="horizontal"); paned.pack(fill="both", expand=True, padx=8)
+    left = ttk.Frame(paned); right = ttk.Frame(paned); paned.add(left, weight=3); paned.add(right, weight=2)
+    txt = tk.Text(left, wrap="word", font=("Segoe UI", 11), padx=14, pady=10, cursor="arrow", spacing3=8,
+                  state="disabled", relief="solid", borderwidth=1)
+    tsb = ttk.Scrollbar(left, command=txt.yview); txt.config(yscrollcommand=tsb.set)
+    tsb.pack(side="right", fill="y"); txt.pack(side="left", fill="both", expand=True)
+    txt.tag_configure("high", background=HIGH); txt.tag_configure("mid", background=MID)
+    txt.tag_configure("selp", background=SEL); txt.tag_raise("selp")
+    hdr = ttk.Frame(right); hdr.pack(fill="x")
+    ttk.Label(hdr, text="Ranked by AI likelihood", font=("Segoe UI", 11, "bold")).pack(side="left", padx=6)
+    ttk.Checkbutton(hdr, text="show all", variable=v_all, command=lambda: S["rev"] and build_rows()).pack(side="right")
+    cv = tk.Canvas(right, highlightthickness=0, bg="#f4f4f4"); rsb = ttk.Scrollbar(right, command=cv.yview)
+    cv.config(yscrollcommand=rsb.set); rsb.pack(side="right", fill="y"); cv.pack(fill="both", expand=True)
+    inner = tk.Frame(cv, bg="#f4f4f4"); win = cv.create_window((0, 0), window=inner, anchor="nw")
+    inner.bind("<Configure>", lambda e: cv.config(scrollregion=cv.bbox("all")))
+    cv.bind("<Configure>", lambda e: cv.itemconfig(win, width=e.width))
+    cv.bind_all("<MouseWheel>", lambda e: cv.yview_scroll(-1 * (e.delta // 120 or (1 if e.delta > 0 else -1)), "units")
+                if str(root.winfo_containing(e.x_root, e.y_root)).startswith(str(right)) else None)
+
+    # ---- rendering
+    def render_doc():
+        r = S["rev"]; y = txt.yview()[0]
+        txt.config(state="normal"); txt.delete("1.0", "end")
+        if not r:
+            txt.insert("end", "Open a Word document (or PDF, PowerPoint, Excel, HTML, text...) to see which parts read as AI-written.")
+        else:
+            for i, p in enumerate(r.cur):
+                tags = [f"p{i}"] + ([band(r.scores[i])] if r.eligible(i) and band(r.scores[i]) else [])
+                txt.insert("end", p + "\n", tuple(tags))
+            for i in range(len(r.cur)):
+                txt.tag_bind(f"p{i}", "<Button-1>", lambda e, i=i: select(i))
+        if S["sel"] is not None and r: 
+            rg = txt.tag_ranges(f"p{S['sel']}")
+            if rg: txt.tag_add("selp", rg[0], rg[1])
+        txt.config(state="disabled"); txt.yview_moveto(y)
+
+    def build_rows():
+        r = S["rev"]; y = cv.yview()[0]
+        for w in inner.winfo_children(): w.destroy()
+        if not r: return
+        shown = [i for i in r.ranked() if v_all.get() or r.scores[i] > v_target.get() or i in S["touched"]]
+        rank = {i: n + 1 for n, i in enumerate(r.ranked())}
+        if not shown: tk.Label(inner, text="Nothing flagged at this threshold.", bg="#f4f4f4", pady=20).pack()
+        for i in shown:
+            s = r.scores[i]; sel = (S["sel"] == i)
+            row = tk.Frame(inner, bg="#cfe4ff" if sel else "white", highlightthickness=1,
+                           highlightbackground="#2b7de9" if sel else "#d0d0d0", pady=4, padx=6)
+            row.pack(fill="x", padx=6, pady=3)
+            l1 = tk.Frame(row, bg=row["bg"]); l1.pack(fill="x")
+            tk.Label(l1, text=f"#{rank[i]}", font=("Segoe UI", 10, "bold"), bg=row["bg"], width=4, anchor="w").pack(side="left")
+            bar = tk.Canvas(l1, width=110, height=12, bg="#e6e6e6", highlightthickness=0); bar.pack(side="left")
+            bar.create_rectangle(0, 0, int(110 * s), 12, fill=color(s), width=0)
+            tk.Label(l1, text=f"{s:.2f}", bg=row["bg"], width=5).pack(side="left", padx=4)
+            tk.Label(l1, text="✓ under target" if s <= v_target.get() else "", fg="#3c763d", bg=row["bg"]).pack(side="left")
+            snip = r.cur[i][:130].replace("\n", " ") + ("…" if len(r.cur[i]) > 130 else "")
+            tk.Label(row, text=snip, wraplength=360, justify="left", anchor="w", bg=row["bg"]).pack(fill="x")
+            l2 = tk.Frame(row, bg=row["bg"]); l2.pack(fill="x", pady=(4, 0))
+            ttk.Button(l2, text="Humanize", command=lambda i=i: humanize_one(i)).pack(side="left")
+            ub = ttk.Button(l2, text="Undo", command=lambda i=i: undo_one(i)); ub.pack(side="left", padx=4)
+            if not r.hist[i]: ub.state(["disabled"])
+            for w in (row, l1, l2): w.bind("<Button-1>", lambda e, i=i: select(i))
+            for w in l1.winfo_children() + [row.winfo_children()[1]]: w.bind("<Button-1>", lambda e, i=i: select(i))
+        inner.update_idletasks(); cv.yview_moveto(y)
+
+    def refresh():
+        r = S["rev"]; render_doc(); build_rows()
+        if r:
+            n = len(r.flagged())
+            v_status.set(f"{n} of {len(r.ranked())} paragraphs above {v_target.get():.2f}  |  whole-document score {r.whole():.2f}")
+
+    def select(i):
+        S["sel"] = i; refresh()
+        rg = txt.tag_ranges(f"p{i}")
+        if rg: txt.see(rg[0])
+
+    # ---- actions
+    def open_doc(path=None):
+        path = path or filedialog.askopenfilename(title="Open a document")
+        if not path: return
+        o = opts()
+        def done(r):
+            S.update(rev=r, sel=None, touched=set()); path_lbl.config(text=Path(path).name); refresh()
+            f = r.flagged()
+            if f: select(f[0])
+        run_bg(lambda: Review(path, o), done, "Scanning...")
+    def rescan():
+        if S["rev"]: open_doc(str(S["rev"].path))
+    def humanize_one(i):
+        r = S["rev"]
+        def done(changed):
+            S["touched"].add(i); S["sel"] = i; refresh()
+            if not changed: v_status.set("Couldn't improve this paragraph safely - try again or edit by hand.")
+        run_bg(lambda: r.humanize(i), done, f"Humanizing paragraph {i + 1}...")
+    def undo_one(i):
+        if S["rev"].undo(i): refresh()
+    def humanize_all():
+        r = S["rev"]
+        if not r: return
+        todo = r.flagged()
+        if not todo: v_status.set("Nothing is above the target."); return
+        def job():
+            for n, i in enumerate(todo):
+                call(lambda n=n: v_status.set(f"Humanizing {n + 1}/{len(todo)}..."))
+                for _ in range(3):                       # retry with fresh variations if still above target
+                    if not r.humanize(i) or r.scores[i] <= v_target.get(): break
+                S["touched"].add(i)
+        run_bg(job, lambda _: refresh(), f"Humanizing {len(todo)} paragraphs...")
+    def save_doc():
+        r = S["rev"]
+        if not r: return
+        p = r.path; ext = p.suffix if r.doc.refs or p.suffix.lower() in (".txt", ".md") else ".docx"
+        out = filedialog.asksaveasfilename(initialfile=f"{p.stem}.humanized{ext}", defaultextension=ext, initialdir=str(p.parent))
+        if not out: return
+        try: r.save(out); messagebox.showinfo("Humanizer", f"Saved:\n{out}")
+        except Exception as e: messagebox.showerror("Humanizer", str(e))
+    def export_open():
+        r = S["rev"]
+        if not r: return
+        out = r.path.with_name(f"{r.path.stem}.review.docx")
+        try: r.export_review(out)
+        except PermissionError: out = out.with_name(out.stem + "-" + str(int(__import__("time").time())) + ".docx"); r.export_review(out)
+        v_status.set(f"Opened {out.name} - pink = very likely AI, yellow = likely; hover the comments for rank.")
+        try: open_external(out)
+        except Exception as e: messagebox.showinfo("Humanizer", f"Saved {out}\n(could not auto-open: {e})")
+    def real_check():
+        r = S["rev"]
+        if not r: return
+        names = [d for d in EXTERNAL if get_key(KEYNAMES[d])]
+        if not names: messagebox.showinfo("Humanizer", "Add detector API keys first (Tools > Detector API keys)."); return
+        run_bg(lambda: external_doc_scores(r.cur, names),
+               lambda res: (refresh(), messagebox.showinfo("Detector scores (0 = human, 1 = AI)", "\n".join(f"{k}: {v:.2f}" for k, v in res.items()) or "No result.")),
+               "Asking detectors...")
     def keys():
         w = tk.Toplevel(root); w.title("Detector API keys"); cfg = load_config(); ents = {}
         for i, (k, env) in enumerate(KEYNAMES.items()):
-            ttk.Label(w, text=k).grid(row=i, column=0, padx=6, pady=3); e = ttk.Entry(w, width=48, show="*"); e.insert(0, cfg.get(env, "")); e.grid(row=i, column=1); ents[env] = e
+            ttk.Label(w, text=k).grid(row=i, column=0, padx=6, pady=3)
+            e = ttk.Entry(w, width=48, show="*"); e.insert(0, cfg.get(env, "")); e.grid(row=i, column=1); ents[env] = e
         def sv():
             cfg.update({k: e.get().strip() for k, e in ents.items() if e.get().strip()})
             (user_dir() / "config.json").write_text(json.dumps(cfg)); w.destroy()
         ttk.Label(w, text="Stored as plain text in your user profile folder.").grid(row=5, column=0, columnspan=2)
         ttk.Button(w, text="Save", command=sv).grid(row=6, column=1, sticky="e", pady=6)
-    ttk.Button(df, text="API keys...", command=keys).grid(row=0, column=5, padx=12)
-    bar = ttk.Progressbar(f); bar.grid(row=10, column=0, columnspan=3, sticky="ew", pady=4)
-    log_t = tk.Text(f, height=16, state="disabled"); log_t.grid(row=11, column=0, columnspan=3, sticky="nsew")
-    f.columnconfigure(0, weight=1); f.rowconfigure(11, weight=1)
-    def log(m): q.put(("log", m))
-    def work(fn):
-        if busy.is_set(): return
-        busy.set()
-        def t():
-            try: fn()
-            except BaseException as e: log(f"ERROR: {e}")
-            finally: busy.clear(); q.put(("done", None))
-        threading.Thread(target=t, daemon=True).start()
-    def go(detect_only):
-        if not v_in.get(): messagebox.showinfo("Humanizer", "Choose a document first."); return
-        o = make_opts(input=v_in.get(), output=v_out.get() or None, target=round(v_target.get(), 2), candidates=v_cand.get(),
-                      detectors=[k for k, v in v_det.items() if v.get()], detect_only=detect_only)
-        work(lambda: run_job(o, log, lambda i, n: q.put(("p", i / max(n, 1) * 100))))
     def learn():
         hd = filedialog.askdirectory(title="Folder of YOUR human-written files (cancel to skip)")
         ad = filedialog.askdirectory(title="Folder of AI-generated samples (cancel to skip)")
         sq = simpledialog.askstring("Scholar", "Optional: topic to fetch human-written scholarly abstracts for\n(e.g. 'climate economics'). Needs internet.") or ""
         def job():
             h = read_samples([hd]) if hd else []; a = read_samples([ad]) if ad else []
-            if sq.strip(): h += fetch_scholar(sq.strip(), 300, log)
-            if not h and not a: log("Nothing to learn from."); return
-            learn_from(h, a, log); log("Done. Detector updated.")
-        work(job)
-    bf = ttk.Frame(f); bf.grid(row=9, column=0, columnspan=3, sticky="ew")
-    ttk.Button(bf, text="Check only", command=lambda: go(True)).pack(side="left", padx=4)
-    ttk.Button(bf, text="Humanize", command=lambda: go(False)).pack(side="left", padx=4)
-    ttk.Button(bf, text="Learn from samples / scholar...", command=learn).pack(side="right", padx=4)
+            if sq.strip(): h += fetch_scholar(sq.strip(), 300, lambda m: call(lambda: v_status.set(m)))
+            if not h and not a: return "Nothing to learn from."
+            learn_from(h, a, lambda m: None); return "Detector updated - re-scan to apply."
+        run_bg(job, lambda m: (v_status.set(m), S["rev"] and rescan()), "Learning...")
+
+    # ---- updates
+    def on_update(rel, manual):
+        if rel:
+            S["rel"] = rel; b_lbl.config(text=f"Version {rel['tag_name']} is available (you have {VERSION}).")
+            b_btn.config(command=do_update); banner.pack(fill="x", before=paned)
+        elif manual: messagebox.showinfo("Humanizer", f"You're up to date ({VERSION}).")
+    def check_updates(manual=False):
+        def job():
+            try: rel = check_update()
+            except Exception: rel = None
+            call(lambda: on_update(rel, manual))
+        threading.Thread(target=job, daemon=True).start()
+    def do_update():
+        if not getattr(sys, "frozen", False):
+            messagebox.showinfo("Humanizer", "Running from source - use `git pull` to update."); return
+        run_bg(lambda: apply_update(S["rel"]),
+               lambda _: (messagebox.showinfo("Humanizer", "Updated. Humanizer will restart now."), restart_self()),
+               "Updating...")
+
+    fm.add_command(label="Open document...", command=open_doc)
+    fm.add_command(label="Save humanized document...", command=save_doc); fm.add_separator()
+    fm.add_command(label="Quit", command=root.destroy)
+    tm.add_command(label="Detector API keys...", command=keys)
+    tm.add_command(label="Learn from samples / scholar...", command=learn)
+    tm.add_command(label="Check for updates", command=lambda: check_updates(True))
+    hm.add_command(label="About", command=lambda: messagebox.showinfo("Humanizer", f"Humanizer {VERSION}\nNon-AI document humanizer.\nhttps://github.com/{REPO}"))
+
     def poll():
         try:
             while True:
                 k, v = q.get_nowait()
-                if k == "log":
-                    log_t.config(state="normal"); log_t.insert("end", v + "\n"); log_t.see("end"); log_t.config(state="disabled")
-                elif k == "p": bar["value"] = v
+                if k == "call": v()
         except queue.Empty: pass
-        root.after(100, poll)
-    poll(); root.mainloop()
+        root.after(80, poll)
+    cleanup_old(); render_doc(); poll()
+    if load_config().get("check_updates", True): root.after(1500, check_updates)
+    api = SimpleNamespace(root=root, open=open_doc, select=select, one=humanize_one, all=humanize_all,
+                          export=export_open, S=S, refresh=refresh, v_target=v_target, on_update=on_update)
+    if _open: root.after(200, lambda: open_doc(_open))
+    if _test: root.after(300, lambda: _test(api))
+    root.mainloop()
 
 # =================================================================== CLI
 def main(argv=None):
@@ -726,6 +1013,14 @@ def main(argv=None):
     if sys.stderr is None: sys.stderr = open(os.devnull, 'w')
     argv = sys.argv[1:] if argv is None else argv
     if not argv: return run_gui()
+    if argv[0] in ("--version", "-V"): return print(f"Humanizer {VERSION}")
+    if argv[0] == "--update":
+        rel = check_update()
+        if not rel: return print(f"Up to date ({VERSION}).")
+        apply_update(rel); return print(f"Updated to {rel['tag_name']}. Run it again.")
+    windowed = getattr(sys, "frozen", False) and Path(sys.executable).name.lower() == "humanizer.exe"
+    if argv[0] == "--gui" and len(argv) > 1: return run_gui(_open=argv[1])
+    if windowed and len(argv) == 1 and Path(argv[0]).is_file(): return run_gui(_open=argv[0])   # drop a file on the exe
     if argv[0] == "learn":
         ap = argparse.ArgumentParser(prog="humanizer learn")
         ap.add_argument("--human", nargs="*", default=[], help="files/folders of human-written text")

@@ -1,7 +1,7 @@
 ; Optional installer. PrivilegesRequired=lowest => installs for the current user only, no admin prompt.
 [Setup]
 AppName=Humanizer
-AppVersion=2.0
+AppVersion=2.1
 DefaultDirName={autopf}\Humanizer
 DefaultGroupName=Humanizer
 PrivilegesRequired=lowest
