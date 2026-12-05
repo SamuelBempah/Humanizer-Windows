@@ -24,7 +24,7 @@ their formatting).
 The exe checks GitHub Releases at startup and offers **Update now**. It downloads the new exe, verifies its SHA-256
 against `SHA256SUMS.txt`, swaps it in place (no admin) and restarts. Turn off with `{"check_updates": false}` in
 `%APPDATA%\Humanizer\config.json`. Manual: Tools > Check for updates, or `humanizer-cli.exe --update`.
-To publish a release: bump `VERSION` in `humanizer.py`, then `git tag v2.2.0 && git push origin v2.2.0`.
+To publish a release: bump `VERSION` in `humanizer.py`, push, then Actions > build-windows > Run workflow with **release** ticked (or push a `v*` tag).
 
 ## Use
 Command line:
