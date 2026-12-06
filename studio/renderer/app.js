@@ -352,12 +352,68 @@ async function verifyDialog() {
       <p class="sub" style="margin-top:6px">${esc(name)}’s overall verdict across ${res.chunks} part${res.chunks > 1 ? 's' : ''} (character-weighted).</p>
       ${worstB.length ? `<div class="note"><b>Highest remaining passages</b><br>${worstB.map(([id, s]) => `#${S.blocks[+id].rank || '–'} · ${pct(s)}% — ${esc(S.blocks[+id].cur.slice(0, 70))}…`).join('<br>')}</div>` : ''}
       <div class="note">The document is now coloured by the checker’s verdict (toggle above the list). Edit or humanize the top ones, then run the check again — unchanged parts come from cache and cost nothing.</div>
-      <div class="m-foot"><button class="btn primary" id="vClose">Done</button></div>`);
-    m.querySelector('#vClose').onclick = closeModal; await refreshAll();
+      <div class="m-foot"><button class="btn" id="vRefine">Improve with ${esc(name)}</button><button class="btn primary" id="vClose">Done</button></div>`);
+    m.querySelector('#vClose').onclick = closeModal; m.querySelector('#vRefine').onclick = () => refineDialog(prov); await refreshAll();
   };
   m.querySelector('#vOk').onchange = upd; upd();
 }
 $('#btnVerify').onclick = verifyDialog;
+
+// ------------------------------------------------- improve against the real checker (closed loop)
+// The built-in score is only an estimate. Here each flagged passage gets several rewrite candidates; the checker
+// itself scores them, and only a candidate it rates clearly lower is kept. Unchanged text is never re-sent (cache).
+async function refineDialog(prov) {
+  const cfg = await hz.settings.get(), name = cfg.providers[prov].name;
+  const hot = () => S.blocks.filter(b => b.eligible && b.check && b.check.score > S.target);
+  S.blocks.forEach(b => (b.refineDone = false));
+  if (!hot().length) { toast('Nothing to improve', `${name} rates every checked passage at or below your “Flag above” level.`); return; }
+  const m = modal(`<h2>Improve with ${esc(name)}</h2><p class="sub">Tries several rewrites of each passage ${esc(name)} still rates above ${pct(S.target)}%, asks ${esc(name)} which reads most human, and keeps only real improvements. Everything is undoable.</p>
+    <div class="field"><label class="t">Rewrites tried per passage</label><select id="rK"><option>2</option><option selected>3</option><option>4</option></select></div>
+    <div class="field"><label class="t">Rounds</label><select id="rR"><option>1</option><option>2</option><option selected>3</option></select></div>
+    <div id="rPlan" class="note"></div>
+    <label class="consent"><input type="checkbox" id="rOk"><span>I understand these passages will be sent to ${esc(cfg.providers[prov].host)} and will use my quota.</span></label>
+    <div class="m-foot"><button class="btn ghost" id="rCancel">Cancel</button><button class="btn primary" id="rRun" disabled>Start</button></div>`);
+  const est = () => { const K = +m.querySelector('#rK').value, R = +m.querySelector('#rR').value, chars = hot().reduce((s, b) => s + b.cur.length, 0);
+    m.querySelector('#rPlan').innerHTML = `<b>${hot().length}</b> passage${hot().length > 1 ? 's' : ''} above target · up to <b>${(chars * K * R).toLocaleString()}</b> characters sent in total (worst case; it stops early when nothing improves).`; };
+  est(); m.addEventListener('change', e => { if (e.target.id === 'rK' || e.target.id === 'rR') est(); m.querySelector('#rRun').disabled = !m.querySelector('#rOk').checked; });
+  m.querySelector('#rCancel').onclick = closeModal;
+  m.querySelector('#rRun').onclick = async () => {
+    const K = +m.querySelector('#rK').value, R = +m.querySelector('#rR').value; let stop = false, err = null, improved = 0, sent = 0;
+    m.innerHTML = `<h2>Improving with ${esc(name)}</h2><div class="mprog"><i id="rBar"></i></div><div id="rMsg" class="sub">Preparing rewrites…</div><div class="m-foot"><button class="btn" id="rStop">Stop</button></div>`;
+    m.querySelector('#rStop').onclick = () => { stop = true; hz.check.cancel(); };
+    S.busy = true; const off = hz.check.onProgress(p => { m.querySelector('#rBar').style.width = (p.done / p.total * 100) + '%'; });
+    try {
+      for (let rd = 0; rd < R && !stop; rd++) {
+        const active = hot().filter(b => !b.refineDone), paras = [], meta = new Map();
+        for (const b of active) {
+          const cs = await engine('candidates', { orig: b.orig, cur: b.cur, opts: { k: K, tries: K * 5, minSim: 0.55, seed: ++b.clicks } });
+          if (!cs.length) { b.refineDone = true; continue; }
+          cs.forEach((t, k) => { const id = b.idx * 100 + k; paras.push({ id, text: t }); meta.set(id, { b, t }); });
+        }
+        if (!paras.length) break;
+        m.querySelector('#rMsg').textContent = `Round ${rd + 1} of ${R}: ${name} is scoring ${paras.length} rewrites…`; m.querySelector('#rBar').style.width = '0%';
+        const r = await hz.check.run({ provider: prov, paras });
+        if (!r.ok) { err = r.error; break; }
+        sent += r.result.sentChars; const best = new Map();
+        for (const [id, sc] of Object.entries(r.result.perParagraph)) { const x = meta.get(+id); if (x && (!best.has(x.b) || sc < best.get(x.b).sc)) best.set(x.b, { sc, t: x.t }); }
+        for (const b of active) {
+          const w = best.get(b); if (!w) continue;
+          if (w.sc < b.check.score - 0.02) { b.hist.push({ text: b.cur, score: b.score }); b.touched = true; await setText(b, w.t); b.check = { score: w.sc, provider: name }; improved++; } else b.refineDone = true;
+        }
+        await refreshAll(); await frame();
+      }
+    } catch (e) { err = e.message || String(e); }
+    S.busy = false; off && off();
+    const bs = S.blocks.filter(b => b.eligible && b.check), tot = bs.reduce((s, b) => s + b.cur.length, 0), est2 = tot ? bs.reduce((s, b) => s + b.check.score * b.cur.length, 0) / tot : 0;
+    const left = hot().length;
+    m.innerHTML = `<h2>${err ? 'Stopped' : 'Finished'}</h2>${err ? `<div class="note">${esc(err)}</div>` : ''}
+      <div class="big">${pct(est2)}<small>% AI-like (estimate from the checked passages)</small></div>
+      <p class="sub">${improved} passage${improved === 1 ? '' : 's'} improved · ${sent.toLocaleString()} characters sent.${left ? ` ${left} still rated above ${pct(S.target)}% — ${name} still reads those as AI-written whatever the rules change, so they need editing by hand (tip: add your own examples, opinions or a specific detail).` : ''}</p>
+      <div class="note">For an exact overall figure, run Verify again.</div><div class="m-foot"><button class="btn primary" id="rClose">Done</button></div>`;
+    m.querySelector('#rClose').onclick = closeModal; await refreshAll();
+  };
+}
+
 
 // ---------------------------------------------------------------------------------------- settings
 async function settingsDialog() {

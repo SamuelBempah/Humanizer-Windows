@@ -179,7 +179,7 @@ export function rulesRewrite(text, r, strength = 0.8) {
   return tidy(vary(ss, r, strength).join(' '));
 }
 
-// ------------------------------------------------------- safety + selection
+
 const PROT = /https?:\/\/\S+|\b[\w.+-]+@[\w-]+\.[\w.]+|\([^()]*\b(?:19|20)\d{2}[a-z]?\)|\[\d+(?:\s*[,–-]\s*\d+)*\]|"[^"]{3,}"|“[^”]{3,}”/g;
 export function mask(t) { const items = []; return [t.replace(PROT, m => { items.push(m); return `§${items.length - 1}§`; }), items]; }
 export const unmask = (t, items) => items.reduce((a, s, i) => a.split(`§${i}§`).join(s), t);
@@ -211,4 +211,19 @@ export function humanizeParagraph(orig, cur, o) {
     if (bestS <= o.localTarget) break;
   }
   return { text: best, before, after: bestS };
+}
+
+/** Up to o.k distinct, safe rewrite candidates of `cur` (for scoring against a real checker). */
+export function candidatesFor(orig, cur, o) {
+  const [masked, items] = mask(cur), seen = new Set([cur]), out = [];
+  for (let k = 0; k < o.tries && out.length < o.k; k++) {
+    const r = rng((o.seed || 0) * 100003 + (crc(orig) % 99991) + k * 977);
+    let c = rulesRewrite(masked, r, 0.6 + 0.4 * (k / Math.max(o.tries - 1, 1)));
+    if (!intact(c, items)) continue;
+    c = unmask(c, items);
+    if (seen.has(c) || similarity(orig, c) < o.minSim) continue;
+    const ratio = c.length / Math.max(orig.length, 1); if (ratio < 0.6 || ratio > 1.3) continue;
+    seen.add(c); out.push(c);
+  }
+  return out;
 }
