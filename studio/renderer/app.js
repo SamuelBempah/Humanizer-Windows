@@ -450,6 +450,7 @@ async function settingsDialog() {
       <div id="sAi" class="${cfg.rewriter === 'ai' ? '' : 'hidden'}" style="margin-top:8px">
         ${cfg.embedded ? '<div class="note" style="margin-bottom:0">AI access is built into this app — no key needed.</div>' : `<input type="password" id="sOrKey" placeholder="${cfg.hasOrKey ? 'OpenRouter key saved — type to replace' : 'Paste your OpenRouter key'}" autocomplete="off">`}
         <input id="sModel" list="sModels" placeholder="Model, e.g. type to search" value="${esc(cfg.orModel)}" style="margin-top:8px" autocomplete="off"><datalist id="sModels"></datalist>
+        <textarea id="sSample" rows="4" placeholder="Optional: paste 2–3 paragraphs you wrote yourself. The AI will imitate your voice, which is the biggest single help." style="margin-top:8px;width:100%;border-radius:11px;border:1px solid var(--outline);background:var(--bg);color:var(--on);padding:10px 12px;font:inherit;resize:vertical">${esc(cfg.styleSample || '')}</textarea>
         <label class="consent" style="margin-top:8px"><input type="checkbox" id="sAiOk" ${cfg.aiConsent ? 'checked' : ''}><span>I understand passages are sent to OpenRouter and the model provider when I rewrite.</span></label>
         <div class="note" id="sAiNote" style="margin-bottom:0">Models are billed per use by OpenRouter; models marked free cost nothing. <a href="https://openrouter.ai/keys" target="_blank" style="color:var(--accent)">Get a key</a></div></div></div>
     <div class="field"><label class="t">AI checker</label><select id="sProv">${Object.entries(cfg.providers).map(([k, v]) => `<option value="${k}" ${cfg.provider === k ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>
@@ -473,7 +474,7 @@ async function settingsDialog() {
   m.querySelector('#sUpd').onclick = async () => { m.querySelector('#sUpdMsg').textContent = info.packaged ? 'Checking…' : 'Updates work in the installed app.'; if (info.packaged) { const ok = await hz.update.check(); if (!ok) m.querySelector('#sUpdMsg').textContent = 'Couldn’t reach the update server.'; } };
   m.querySelector('#sDone').onclick = async () => {
     const rw = m.querySelector('#sRw').value, ok = m.querySelector('#sAiOk').checked, ork = (m.querySelector('#sOrKey') || { value: '' }).value.trim(), model = m.querySelector('#sModel').value.trim();
-    await hz.settings.set({ rewriter: rw, aiConsent: ok, orModel: model, ...(ork ? { orKey: ork } : {}) }); CFG = null;
+    await hz.settings.set({ styleSample: m.querySelector('#sSample').value.trim(), rewriter: rw, aiConsent: ok, orModel: model, ...(ork ? { orKey: ork } : {}) }); CFG = null;
     if (rw === 'ai') { const c = await getCfg(); if (!aiReady(c)) toast('AI rewriting not ready', 'Add the OpenRouter key, pick a model and tick the consent box.', 'err', 7000); }
     const k = m.querySelector('#sKey').value.trim(); if (k) { await hz.settings.set({ provider: m.querySelector('#sProv').value, key: k }); toast('API key saved', 'Stored on this computer.', '', 3000); } closeModal(); };
 }
