@@ -23,7 +23,7 @@ function createMain() {
     width: 1360, height: 860, minWidth: 1000, minHeight: 620, show: false, backgroundColor: '#0C0B0A', title: 'Humanizer',
     icon: ICON,
     titleBarStyle: 'hidden', titleBarOverlay: { color: '#0C0B0A', symbolColor: '#F3EDE2', height: 44 },
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
   });
   win.setMenuBarVisibility(false);
   win.loadURL('app://renderer/index.html');
@@ -171,6 +171,7 @@ async function selfTest() {                                           // HZ_SELF
   app.exit(0);
 }
 
+app.commandLine.appendSwitch('enable-gpu-rasterization'); app.commandLine.appendSwitch('enable-zero-copy'); app.commandLine.appendSwitch('ignore-gpu-blocklist');
 app.setAppUserModelId('com.samuelbempah.humanizer');
 app.whenReady().then(() => {
   protocol.handle('app', req => {                                      // serves ./renderer, nothing else

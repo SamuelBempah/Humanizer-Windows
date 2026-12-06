@@ -94,13 +94,7 @@ function visible() {
   const list = ranked.filter(b => $('#showAll').checked || isFlag(b) || b.touched || b.stuck);
   return prefs.sort === 'doc' ? list.sort((a, b) => a.idx - b.idx) : list;
 }
-function renderList() {
-  const box = $('#list'), keep = box.scrollTop, items = visible();
-  if (!S.blocks.length) { box.innerHTML = ''; return; }
-  if (!items.length) {
-    box.innerHTML = `<div class="empty"><b>Nothing flagged</b>Every passage sits below ${pct(S.target)}. Lower the “Flag above” slider to be stricter, or tick “show all”.</div>`; return;
-  }
-  box.innerHTML = items.map(b => {
+function cardHTML(b) {
     const s = scoreOf(b), band = bandOf(b), d = b.showDiff ? wordDiff(b.orig, b.cur) : null;
     return `<div class="card ${S.sel === b.idx ? 'sel' : ''} ${changed(b) ? 'done' : ''} ${b.working ? 'working' : ''} ${b.stuck ? 'stuck' : ''}" data-i="${b.idx}">
       <div class="c-top"><span class="rank">${String(b.rank).padStart(2, '0')}</span>
@@ -118,7 +112,19 @@ function renderList() {
       </div>
       ${d ? `<div class="diff"><span class="lbl">Before</span>${d.before}<span class="lbl" style="margin-top:8px">After</span>${d.after}</div>` : ''}
     </div>`;
-  }).join('');
+}
+function patchCard(b) {
+  const old = $(`.card[data-i="${b.idx}"]`); if (!old) return null;
+  const t = document.createElement('template'); t.innerHTML = cardHTML(b).trim(); const n = t.content.firstElementChild;
+  if (S.sel === b.idx) n.classList.add('sel'); old.replaceWith(n); return n;
+}
+function renderList() {
+  const box = $('#list'), keep = box.scrollTop, items = visible();
+  if (!S.blocks.length) { box.innerHTML = ''; return; }
+  if (!items.length) {
+    box.innerHTML = `<div class="empty"><b>Nothing flagged</b>Every passage sits below ${pct(S.target)}. Lower the “Flag above” slider to be stricter, or tick “show all”.</div>`; return;
+  }
+  box.innerHTML = items.map(cardHTML).join('');
   box.scrollTop = keep;
 }
 async function renderSummary() {
@@ -134,17 +140,33 @@ async function renderSummary() {
 }
 async function refreshAll(select) {
   S.blocks.forEach(paintBlock); renderList(); await renderSummary();
-  if (select) { const c = $(`.card[data-i="${S.sel}"]`); c && c.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+  if (select) { const c = $(`.card[data-i="${S.sel}"]`); c && glide(c); }
 }
 
 // ------------------------------------------------------------------------------------ interaction
+// one eased scroll per container; a new request cancels the old one, so nothing queues up or fights
+const sleep = ms => new Promise(r => setTimeout(r, ms)), frame = () => new Promise(r => requestAnimationFrame(r));
+const scrollParent = el => { for (let p = el.parentElement; p; p = p.parentElement) { const o = getComputedStyle(p).overflowY; if ((o === 'auto' || o === 'scroll') && p.scrollHeight > p.clientHeight) return p; } return document.scrollingElement; };
+const glides = new WeakMap();
+function glide(el, center = false) {
+  const box = scrollParent(el); if (!box || !el.isConnected) return;
+  const r = el.getBoundingClientRect(), br = box.getBoundingClientRect();
+  const top = r.top - br.top, bottom = r.bottom - br.top;
+  if (!center && top >= 8 && bottom <= box.clientHeight - 8) return;
+  const to = Math.max(0, box.scrollTop + top - (box.clientHeight - r.height) / 2), from = box.scrollTop, dist = to - from;
+  if (Math.abs(dist) < 2) return;
+  const id = Symbol(); glides.set(box, id); const t0 = performance.now(), dur = Math.min(420, 180 + Math.abs(dist) * 0.25);
+  const step = now => { if (glides.get(box) !== id) return; const k = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - k, 3); box.scrollTop = from + dist * e; if (k < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
+
 function select(idx, { fromDoc } = {}) {
-  S.sel = idx; S.blocks.forEach(paintBlock);
+  const prev = S.sel; S.sel = idx; if (prev != null && S.blocks[prev]) paintBlock(S.blocks[prev]); paintBlock(S.blocks[idx]);
   document.querySelectorAll('.card.sel').forEach(c => c.classList.remove('sel'));
   let card = $(`.card[data-i="${idx}"]`);
   if (!card) { renderList(); card = $(`.card[data-i="${idx}"]`); }
-  if (card) { card.classList.add('sel'); card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
-  if (!fromDoc) { const b = S.blocks[idx]; b.el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+  if (card) { card.classList.add('sel'); glide(card); }
+  if (!fromDoc) glide(S.blocks[idx].el, true);
 }
 async function reexplain(b) {
   const r = await engine('explain', { text: b.cur }); b.score = r.score; b.reasons = r.reasons; b.phrases = r.phrases;
@@ -174,11 +196,17 @@ async function humanizeAll() {
   if (S.busy) return; const todo = visible().filter(isFlag); if (!todo.length) return;
   S.busy = true; $('#btnAll').disabled = true; $('#btnAll').innerHTML = '<i class="bspin"></i>Humanizing…';
   try {
+    let prev = null;
     for (const [i, b] of todo.entries()) {
-      S.blocks.forEach(x => x.working = x === b); S.sel = b.idx; renderList(); $(`.card[data-i="${b.idx}"]`)?.scrollIntoView({ block: 'nearest' }); b.el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      const t0 = performance.now(), old = S.sel; S.sel = b.idx; b.working = true;
+      if (old != null && S.blocks[old] && S.blocks[old] !== b) paintBlock(S.blocks[old]);
+      paintBlock(b); patchCard(b); const card = $(`.card[data-i="${b.idx}"]`); if (card) glide(card, true); glide(b.el, true);
       setStatus(`Humanizing ${i + 1} of ${todo.length}…`); setProg(i / todo.length);
+      await frame();                                                        // let the highlight + card paint before the work starts
       for (let t = 0; t < 3; t++) { const ok = await humanize(b); if (!ok || b.score <= S.target) break; }
-      S.blocks.forEach(paintBlock); renderList();
+      b.working = false; paintBlock(b); patchCard(b);
+      const rest = 150 - (performance.now() - t0); if (rest > 0) await sleep(rest);   // steady pace, so it reads as a smooth sweep
+      setProg((i + 1) / todo.length);
     }
   } finally { S.blocks.forEach(x => x.working = false); S.busy = false; setProg(null); setStatus('Ready'); await refreshAll(); }
   const left = S.blocks.filter(isFlag).length, none = todo.filter(b => b.stuck).length, did = todo.filter(changed).length;
