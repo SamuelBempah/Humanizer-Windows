@@ -148,3 +148,18 @@ mark.hzph{background:none;color:inherit;border-bottom:2px dotted var(--accent)}
 .update .u-row{display:flex;gap:8px;margin-top:12px}.update .u-row .btn{flex:1}
 .dropveil{position:fixed;inset:0;z-index:40;background:color-mix(in srgb,var(--bg) 82%,transparent);display:grid;place-items:center;backdrop-filter:blur(4px)}
 .dropveil div{font:700 38px var(--serif);padding:46px 80px;border:3px dashed var(--accent);border-radius:30px;color:var(--accent)}
+
+/* loading states */
+.loading{backdrop-filter:blur(3px);background:color-mix(in srgb,var(--bg) 62%,transparent);flex-direction:column;gap:14px}
+.loading span{font-family:'Fraunces',serif;font-size:17px;color:var(--text)}
+.loading .spin{width:44px;height:44px;border-width:3px;box-shadow:0 0 28px color-mix(in srgb,var(--accent) 35%,transparent)}
+.sk{display:block;height:11px;border-radius:6px;margin:9px 0;background:linear-gradient(90deg,var(--outline) 25%,color-mix(in srgb,var(--outline) 55%,var(--text)) 50%,var(--outline) 75%);background-size:300% 100%;animation:shim 1.3s ease-in-out infinite}
+.sk.w30{width:30%}.sk.w50{width:50%}.sk.w80{width:80%}
+@keyframes shim{from{background-position:100% 0}to{background-position:0 0}}
+.card.skel{pointer-events:none}
+.card.working{border-color:var(--accent);position:relative;overflow:hidden}
+.card.working::after{content:'';position:absolute;inset:0;background:linear-gradient(100deg,transparent 30%,color-mix(in srgb,var(--accent) 22%,transparent) 50%,transparent 70%);background-size:250% 100%;animation:shim 1.1s linear infinite;pointer-events:none}
+.bspin{display:inline-block;width:11px;height:11px;margin-right:7px;vertical-align:-1px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:sp .7s linear infinite}
+.card.stuck{opacity:.7}.card.stuck .note{font-size:12px;color:var(--muted);margin:6px 0 2px}
+.prog i{background:linear-gradient(90deg,var(--accent),var(--accent2))}
+#btnAll:disabled{opacity:.75}

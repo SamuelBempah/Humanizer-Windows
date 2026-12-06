@@ -8,19 +8,20 @@ if (!app.requestSingleInstanceLock()) app.quit();
 const userDir = () => app.getPath('userData');
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(path.join(userDir(), f), 'utf8')); } catch { return d; } };
 const writeJson = (f, v) => fs.writeFileSync(path.join(userDir(), f), JSON.stringify(v));
+const ICON = require('electron').nativeImage.createFromPath(path.join(__dirname, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png'));
 let win, splash, checker; const allowed = new Set(); let abort = null;
 
 // ----------------------------------------------------------------------------- windows
 function createSplash() {
   splash = new BrowserWindow({ width: 560, height: 340, frame: false, resizable: false, center: true, show: false,
-    alwaysOnTop: true, skipTaskbar: true, backgroundColor: '#0C0B0A', webPreferences: { sandbox: true } });
+    alwaysOnTop: true, skipTaskbar: true, icon: ICON, backgroundColor: '#0C0B0A', webPreferences: { sandbox: true } });
   splash.loadFile(path.join(__dirname, 'splash.html')); splash.once('ready-to-show', () => splash.show());
 }
 function createMain() {
   const t0 = Date.now();
   win = new BrowserWindow({
     width: 1360, height: 860, minWidth: 1000, minHeight: 620, show: false, backgroundColor: '#0C0B0A', title: 'Humanizer',
-    icon: path.join(__dirname, 'build', 'icon.png'),
+    icon: ICON,
     titleBarStyle: 'hidden', titleBarOverlay: { color: '#0C0B0A', symbolColor: '#F3EDE2', height: 44 },
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   });
@@ -170,6 +171,7 @@ async function selfTest() {                                           // HZ_SELF
   app.exit(0);
 }
 
+app.setAppUserModelId('com.samuelbempah.humanizer');
 app.whenReady().then(() => {
   protocol.handle('app', req => {                                      // serves ./renderer, nothing else
     const u = new URL(req.url); let p = decodeURIComponent(u.pathname); if (p === '/' || !p) p = '/index.html';

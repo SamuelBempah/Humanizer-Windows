@@ -31,7 +31,8 @@ const S = { doc: null, name: '', path: '', blocks: [], sel: null, target: prefs.
 const HLCSS = `.hz-high{background:color-mix(in srgb,var(--accent) var(--hp),transparent)!important;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) var(--hp),transparent);border-radius:3px;cursor:pointer}.hz-mid{background:color-mix(in srgb,var(--mc) var(--mp),transparent)!important;box-shadow:0 0 0 3px color-mix(in srgb,var(--mc) var(--mp),transparent);border-radius:3px;cursor:pointer}.hz-done{box-shadow:-5px 0 0 0 var(--ok);cursor:pointer}.hz-sel{outline:2px solid var(--accent);outline-offset:4px;border-radius:3px}mark.hzph{background:none;color:inherit;border-bottom:2px dotted var(--accent)}`;
 
 const scoreOf = b => (S.colorBy === 'checker' && b.check ? b.check.score : b.score);
-const bandOf = b => { const s = scoreOf(b); return s >= 0.5 ? 'high' : s > S.target ? 'mid' : 'ok'; };
+const isFlag = b => b.eligible && !b.stuck && scoreOf(b) > S.target;
+const bandOf = b => { if (b.stuck) return 'ok'; const s = scoreOf(b); return s >= 0.5 ? 'high' : s > S.target ? 'mid' : 'ok'; };
 const changed = b => b.cur !== b.orig;
 
 // ------------------------------------------------------------------------------------ small UI helpers
@@ -90,7 +91,7 @@ function rankInfo() {
 }
 function visible() {
   const ranked = rankInfo();
-  const list = ranked.filter(b => $('#showAll').checked || scoreOf(b) > S.target || b.touched);
+  const list = ranked.filter(b => $('#showAll').checked || isFlag(b) || b.touched || b.stuck);
   return prefs.sort === 'doc' ? list.sort((a, b) => a.idx - b.idx) : list;
 }
 function renderList() {
@@ -101,15 +102,16 @@ function renderList() {
   }
   box.innerHTML = items.map(b => {
     const s = scoreOf(b), band = bandOf(b), d = b.showDiff ? wordDiff(b.orig, b.cur) : null;
-    return `<div class="card ${S.sel === b.idx ? 'sel' : ''} ${changed(b) ? 'done' : ''}" data-i="${b.idx}">
+    return `<div class="card ${S.sel === b.idx ? 'sel' : ''} ${changed(b) ? 'done' : ''} ${b.working ? 'working' : ''} ${b.stuck ? 'stuck' : ''}" data-i="${b.idx}">
       <div class="c-top"><span class="rank">${String(b.rank).padStart(2, '0')}</span>
         <div class="bar"><i class="${band === 'ok' ? 'ok' : band === 'mid' ? 'mid' : ''}" style="width:${pct(s)}%"></i></div>
         <span class="pill" title="Humanizer's own score">${pct(b.score)}</span>
         ${b.check ? `<span class="pill chk" title="${esc(b.check.provider)} verdict">${esc(b.check.provider)} ${pct(b.check.score)}</span>` : ''}</div>
       <div class="snip">${esc(b.cur)}</div>
       ${b.reasons.length ? `<div class="tags">${b.reasons.slice(0, 3).map(r => `<span class="tag" title="${esc(r.detail)}">${esc(r.label)}</span>`).join('')}</div>` : ''}
+      ${b.stuck ? `<div class="note">Plain formal writing, nothing safe to change automatically.</div>` : ''}
       <div class="c-actions">
-        <button class="btn sm primary" data-act="h" ${S.busy ? 'disabled' : ''}>Humanize</button>
+        <button class="btn sm primary" data-act="h" ${S.busy ? 'disabled' : ''}>${b.working ? '<i class="bspin"></i>Humanizing' : 'Humanize'}</button>
         <button class="btn sm" data-act="u" ${b.hist.length ? '' : 'disabled'}>Undo</button>
         ${changed(b) ? `<button class="btn sm ghost" data-act="d">${b.showDiff ? 'Hide changes' : 'See changes'}</button>` : ''}
         ${changed(b) && !S.doc.editable ? `<button class="btn sm ghost" data-act="c">Copy</button>` : ''}
@@ -120,12 +122,12 @@ function renderList() {
   box.scrollTop = keep;
 }
 async function renderSummary() {
-  const bs = S.blocks.filter(b => b.eligible), flagged = bs.filter(b => scoreOf(b) > S.target);
+  const bs = S.blocks.filter(b => b.eligible), flagged = bs.filter(isFlag);
   const joined = S.blocks.map(b => b.cur).join('\n\n'), [w] = bs.length ? await engine('scoreAll', { texts: [joined] }) : [{ score: 0 }];
   S.whole = w.score; const n = pct(S.whole);
   $('#ringNum').textContent = n; const fg = $('#ringFg');
   fg.style.strokeDasharray = `${n} 100`; fg.style.stroke = S.whole >= 0.5 ? 'var(--accent)' : S.whole > S.target ? 'var(--accent2)' : 'var(--ok)';
-  $('#sumTitle').textContent = !bs.length ? 'No prose found' : flagged.length ? `${flagged.length} passage${flagged.length > 1 ? 's' : ''} read as AI-written` : 'Reads as human-written';
+  $('#sumTitle').textContent = !bs.length ? 'No prose found' : flagged.length ? `${flagged.length} passage${flagged.length > 1 ? 's' : ''} read as AI-written` : bs.some(b => b.stuck) ? 'Nothing more I can safely change' : 'Reads as human-written';
   const done = S.blocks.filter(changed).length;
   $('#sumSub').textContent = `${bs.length} scanned · whole document ${n}/100${done ? ` · ${done} rewritten` : ''}`;
   $('#btnAll').disabled = !flagged.length || S.busy; $('#btnAll').textContent = flagged.length ? `Humanize all ${flagged.length} flagged` : 'Nothing to humanize';
@@ -155,30 +157,32 @@ async function setText(b, text) {
 async function humanize(b) {
   const o = { localTarget: Math.max(0.02, Math.min(S.target, b.score - 0.08)), candidates: 10, maxRounds: 4, minSim: 0.55, seed: ++b.clicks };
   const r = await engine('humanize', { orig: b.orig, cur: b.cur, opts: o });
-  if (r.text === b.cur) return false;
+  if (r.text === b.cur) { if (b.score > S.target) b.stuck = true; return false; }
+  b.stuck = false;
   b.hist.push({ text: b.cur, score: b.score }); b.touched = true; await setText(b, r.text); return true;
 }
 async function humanizeOne(b) {
-  if (S.busy) return; S.busy = true; setStatus('Humanizing…'); renderList();
-  try { const ok = await humanize(b); if (!ok) toast('Couldn’t improve this one safely', 'Try again for different wording, or edit it by hand.'); }
-  finally { S.busy = false; setStatus('Ready'); await refreshAll(); }
+  if (S.busy) return; S.busy = true; b.stuck = false; b.working = true; setStatus('Humanizing…'); renderList();
+  try { const ok = await humanize(b); if (!ok) toast('Nothing safe to change here', 'This passage reads as plain formal writing with no stock phrases or habits to fix, so I left it alone. Edit it by hand if you want it different.'); }
+  finally { b.working = false; S.busy = false; setStatus('Ready'); await refreshAll(); }
 }
 async function undoOne(b) {
   const h = b.hist.pop(); if (!h) return;
   await setText(b, h.text); b.showDiff = changed(b) && b.showDiff; await refreshAll();
 }
 async function humanizeAll() {
-  if (S.busy) return; const todo = visible().filter(b => scoreOf(b) > S.target); if (!todo.length) return;
-  S.busy = true; $('#btnAll').disabled = true;
+  if (S.busy) return; const todo = visible().filter(isFlag); if (!todo.length) return;
+  S.busy = true; $('#btnAll').disabled = true; $('#btnAll').innerHTML = '<i class="bspin"></i>Humanizing…';
   try {
     for (const [i, b] of todo.entries()) {
+      S.blocks.forEach(x => x.working = x === b); S.sel = b.idx; renderList(); $(`.card[data-i="${b.idx}"]`)?.scrollIntoView({ block: 'nearest' }); b.el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       setStatus(`Humanizing ${i + 1} of ${todo.length}…`); setProg(i / todo.length);
       for (let t = 0; t < 3; t++) { const ok = await humanize(b); if (!ok || b.score <= S.target) break; }
       S.blocks.forEach(paintBlock); renderList();
     }
-  } finally { S.busy = false; setProg(null); setStatus('Ready'); await refreshAll(); }
-  const left = S.blocks.filter(b => b.eligible && b.score > S.target).length;
-  toast('Done', left ? `${left} passage${left > 1 ? 's' : ''} still read as AI-like — try Humanize again on those, or edit by hand.` : 'Everything is below your target.');
+  } finally { S.blocks.forEach(x => x.working = false); S.busy = false; setProg(null); setStatus('Ready'); await refreshAll(); }
+  const left = S.blocks.filter(isFlag).length, none = todo.filter(b => b.stuck).length, did = todo.filter(changed).length;
+  toast('Done', `${did} passage${did === 1 ? '' : 's'} rewritten.` + (none ? ` ${none} read as plain formal writing with nothing safe to change — they’re marked, edit by hand if needed.` : '') + (left ? ` ${left} still above your target; press Humanize again for another pass.` : ''));
 }
 $('#list').addEventListener('click', e => {
   const card = e.target.closest('.card'); if (!card) return; const b = S.blocks[+card.dataset.i], act = e.target.closest('[data-act]')?.dataset.act;
@@ -200,19 +204,21 @@ $('#zIn').onclick = () => zoom(0.1); $('#zOut').onclick = () => zoom(-0.1);
 // ------------------------------------------------------------------------------------- open a file
 const KIND_LABEL = { docx: 'WORD', pdf: 'PDF', pptx: 'SLIDES', xlsx: 'SHEET', html: 'HTML', txt: 'TEXT' };
 function show(view) { $('#home').classList.toggle('hidden', view !== 'home'); $('#studio').classList.toggle('hidden', view !== 'studio'); $('#crumb').textContent = view === 'home' ? '' : S.name; }
+const setLoad = t => { const e = $('#loading span'); if (e) e.textContent = t; };
+const skel = () => Array.from({ length: 5 }, () => '<div class="card skel"><i class="sk w30"></i><i class="sk"></i><i class="sk w80"></i><i class="sk w50"></i></div>').join('');
 async function openFile(f) {
   let ext = f.name.split('.').pop().toLowerCase();
   try {
-    if (NEEDS_CONVERT[ext]) { toast('Converting…', 'Opening the older format through LibreOffice.', '', 4000); f = await hz.convert({ path: f.path, to: NEEDS_CONVERT[ext] }); ext = NEEDS_CONVERT[ext]; }
+    if (NEEDS_CONVERT[ext]) { toast('Converting…', 'Opening the older format through LibreOffice.', '', 4000); $('#drop')?.classList.add('busy'); f = await hz.convert({ path: f.path, to: NEEDS_CONVERT[ext] }); ext = NEEDS_CONVERT[ext]; }
     if (!EXT[ext]) throw new Error(`.${ext} files can’t be opened yet.`);
   } catch (e) { toast('Can’t open that file', e.message, 'err', 9000); return; }
   Object.assign(S, { name: f.name, path: f.path, sel: null, blocks: [], checks: [], colorBy: 'local', zoom: 1 });
   $('#segBy').classList.add('hidden'); $('#docHost').style.zoom = 1; $('#zVal').textContent = '100%';
-  show('studio'); $('#loading').classList.remove('hidden'); $('#list').innerHTML = '';
+  show('studio'); $('#loading').classList.remove('hidden'); setLoad('Reading your document…'); $('#list').innerHTML = skel();
   $('#fName').textContent = f.name; $('#fKind').textContent = KIND_LABEL[EXT[ext]] || ext.toUpperCase(); $('#fMeta').textContent = '';
   $('#sumTitle').textContent = 'Opening…'; $('#sumSub').textContent = ''; $('#ringNum').textContent = '–'; $('#ringFg').style.strokeDasharray = '0 100';
   try {
-    S.doc = await openDocument(f.name, f.bytes, $('#docHost'));
+    S.doc = await openDocument(f.name, f.bytes, $('#docHost')); setLoad('Finding AI-sounding passages…');
     if (S.doc.shadow) { const st = document.createElement('style'); st.textContent = HLCSS; S.doc.shadow.append(st); }
     const texts = S.doc.blocks.map(b => b.text), res = texts.length ? await engine('scoreAll', { texts }) : [];
     S.blocks = S.doc.blocks.map((b, i) => ({ ...b, idx: i, cur: b.orig, score: res[i].score, reasons: res[i].reasons, phrases: res[i].phrases, hist: [], clicks: 0, touched: false, check: null, showDiff: false, eligible: b.orig.split(/\s+/).length >= 12 }));
@@ -263,7 +269,7 @@ async function highlightedCopy() {
   if (!S.doc) return; rankInfo();
   const total = S.blocks.filter(b => b.eligible).length;
   const items = S.blocks.map(b => {
-    const flagged = b.eligible && scoreOf(b) > S.target;
+    const flagged = isFlag(b);
     return { orig: b.orig, text: b.cur, flag: flagged ? (scoreOf(b) >= 0.5 ? 'high' : 'mid') : null,
       note: flagged ? `AI-likeness ${pct(b.score)}${b.check ? ` (${b.check.provider} ${pct(b.check.score)})` : ''} - rank #${b.rank} of ${total}. ${b.reasons.slice(0, 2).map(r => r.label).join('; ')}` : null };
   });
@@ -289,7 +295,7 @@ async function verifyDialog() {
     <div id="vPlan" class="note">Calculating…</div>
     <label class="consent"><input type="checkbox" id="vOk"><span id="vConsent"></span></label>
     <div class="m-foot"><button class="btn ghost" id="vCancel">Cancel</button><button class="btn primary" id="vRun" disabled>Run check</button></div>`));
-  const scopeBlocks = () => { const sc = m.querySelector('input[name=sc]:checked').value; return S.blocks.filter(b => b.eligible && (sc === 'all' || (sc === 'flagged' && b.score > S.target) || (sc === 'touched' && changed(b)))); };
+  const scopeBlocks = () => { const sc = m.querySelector('input[name=sc]:checked').value; return S.blocks.filter(b => b.eligible && (sc === 'all' || (sc === 'flagged' && b.score > S.target && !b.stuck) || (sc === 'touched' && changed(b)))); };
   const paras = () => scopeBlocks().map(b => ({ id: b.idx, text: b.cur }));
   async function plan() {
     const prov = m.querySelector('#vProv').value, pl = await hz.check.plan({ provider: prov, paras: paras() }), info = P[prov];
