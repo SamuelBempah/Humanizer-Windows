@@ -1,0 +1,88 @@
+{
+  "name": "humanizer-studio",
+  "productName": "Humanizer",
+  "version": "3.0.0",
+  "description": "Open any document as it really looks, see the AI-sounding parts ranked, and humanize them.",
+  "main": "main.js",
+  "type": "commonjs",
+  "author": "Samuel Bempah",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "vendor": "node scripts/vendor.js",
+    "start": "npm run vendor && electron .",
+    "test": "node tests/engine.test.mjs",
+    "dist": "npm run vendor && electron-builder --win --publish never",
+    "release": "npm run vendor && electron-builder --win --publish always"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "docx-preview": "^0.4.1",
+    "jszip": "^3.10.1",
+    "pdfjs-dist": "^6.5.438",
+    "pptx-preview": "^1.0.7",
+    "xlsx": "^0.18.5",
+    "@fontsource-variable/dm-sans": "^5.2.0",
+    "@fontsource-variable/fraunces": "^5.2.0"
+  },
+  "build": {
+    "appId": "com.samuelbempah.humanizer",
+    "productName": "Humanizer",
+    "copyright": "Samuel Bempah",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "checker.js",
+      "splash.html",
+      "renderer/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Humanizer",
+      "artifactName": "Humanizer-Setup-${version}.${ext}",
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": {
+      "artifactName": "Humanizer.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "SamuelBempah",
+        "repo": "Humanizer-Windows",
+        "releaseType": "release"
+      }
+    ],
+    "asar": true
+  }
+}

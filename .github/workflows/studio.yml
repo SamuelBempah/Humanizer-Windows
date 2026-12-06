@@ -1,0 +1,62 @@
+name: studio-windows
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish a GitHub Release for the version in studio/package.json"
+        type: boolean
+        default: false
+  push:
+    tags: ["studio-v*"]
+permissions:
+  contents: write
+defaults:
+  run:
+    working-directory: studio
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: studio/package-lock.json }
+      - run: npm ci
+      - name: Tests (engine parity with the Python reference + checker pipeline)
+        run: |
+          node tests/engine.test.mjs
+          node tests/checker.test.js
+      - run: npm run vendor
+      - name: Build installer + portable exe
+        run: npx electron-builder --win --publish never
+      - name: Checksums (older Humanizer 2.x copies verify these before replacing themselves)
+        shell: pwsh
+        run: |
+          $out = foreach ($f in Get-ChildItem dist -File | Where-Object { $_.Extension -eq ".exe" }) { "$((Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower())  $($f.Name)" }
+          $out | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Get-Content dist/SHA256SUMS.txt; Get-ChildItem dist | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Humanizer-Studio-Windows
+          path: |
+            studio/dist/*.exe
+            studio/dist/latest.yml
+            studio/dist/*.blockmap
+            studio/dist/SHA256SUMS.txt
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: '"v=$((Get-Content package.json | ConvertFrom-Json).version)" >> $env:GITHUB_OUTPUT'
+      - name: Publish release
+        if: inputs.release || startsWith(github.ref, 'refs/tags/studio-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.v }}
+          target_commitish: ${{ github.sha }}
+          name: Humanizer ${{ steps.ver.outputs.v }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            studio/dist/*.exe
+            studio/dist/latest.yml
+            studio/dist/*.blockmap
+            studio/dist/SHA256SUMS.txt

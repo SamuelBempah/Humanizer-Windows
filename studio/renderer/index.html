@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-palette="ember">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' blob: data:; object-src 'none'">
+<title>Humanizer</title>
+<link rel="stylesheet" href="app.css">
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/docx-preview.min.js"></script>
+<script src="vendor/pptx-preview.umd.js"></script>
+<script src="vendor/xlsx.full.min.js"></script>
+</head>
+<body>
+<div id="titlebar">
+  <div class="brand"><svg class="mark" viewBox="96 108 320 292"><g><rect x="104" y="116" width="304" height="46" rx="23" fill="currentColor"/><rect x="104" y="192" width="172" height="46" rx="23" fill="currentColor"/><rect x="104" y="268" width="268" height="46" rx="23" fill="var(--accent)"/><rect x="104" y="344" width="124" height="46" rx="23" fill="currentColor"/></g></svg><span>Humanizer</span></div>
+  <div id="crumb"></div>
+  <div class="tb-actions"><button class="icon-btn" id="btnSettings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M12 15.5A3.5 3.5 0 1 0 12 8.5a3.5 3.5 0 0 0 0 7Zm7.4-2.5c.05-.33.1-.66.1-1s-.05-.67-.1-1l2.1-1.65a.5.5 0 0 0 .12-.64l-2-3.46a.5.5 0 0 0-.6-.22l-2.5 1a7.3 7.3 0 0 0-1.7-1l-.38-2.65A.5.5 0 0 0 14 2h-4a.5.5 0 0 0-.5.42l-.38 2.65c-.6.25-1.17.58-1.7 1l-2.5-1a.5.5 0 0 0-.6.22l-2 3.46a.5.5 0 0 0 .12.64L4.6 11c-.05.33-.1.66-.1 1s.05.67.1 1l-2.1 1.65a.5.5 0 0 0-.12.64l2 3.46c.13.22.39.3.6.22l2.5-1c.53.42 1.1.75 1.7 1l.38 2.65c.04.24.25.42.5.42h4c.25 0 .46-.18.5-.42l.38-2.65c.6-.25 1.17-.58 1.7-1l2.5 1c.22.08.47 0 .6-.22l2-3.46a.5.5 0 0 0-.12-.64L19.4 13Z" fill="currentColor"/></svg></button></div>
+</div>
+
+<main id="home" class="view">
+  <div class="home-inner">
+    <p class="eyebrow">Document studio</p>
+    <h1>Make it sound<br><em>like you.</em></h1>
+    <p class="lede">Open a document exactly as it looks. See which passages read as machine-written, ranked. Rewrite them in one click &mdash; no AI, no cloud, nothing leaves your computer.</p>
+    <div id="drop" class="drop" tabindex="0" role="button" aria-label="Open a document">
+      <div class="drop-art"><svg viewBox="0 0 64 64"><rect x="14" y="6" width="36" height="48" rx="6" fill="none" stroke="currentColor" stroke-width="2.5"/><rect x="21" y="16" width="22" height="4.5" rx="2.25" fill="currentColor"/><rect x="21" y="26" width="13" height="4.5" rx="2.25" fill="currentColor"/><rect x="21" y="36" width="19" height="4.5" rx="2.25" fill="var(--accent)"/><rect x="21" y="46" width="9" height="4.5" rx="2.25" fill="currentColor"/></svg></div>
+      <div><strong>Drop a document here</strong><span>or <u>browse your files</u></span></div>
+    </div>
+    <div class="chips"><span>Word</span><span>PDF</span><span>PowerPoint</span><span>Excel</span><span>HTML</span><span>Markdown</span><span>Text</span><span class="faint" title="Needs the free LibreOffice installed">.doc .rtf .odt .ppt .xls</span></div>
+    <div id="recents" class="recents"></div>
+  </div>
+</main>
+
+<main id="studio" class="view hidden">
+  <div class="toolbar">
+    <button class="btn ghost" id="btnBack"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>Library</button>
+    <div class="filechip"><span id="fKind" class="kind"></span><strong id="fName"></strong><span id="fMeta" class="meta"></span></div>
+    <div class="grow"></div>
+    <label class="slider" title="Paragraphs scoring above this are flagged"><span>Flag above</span><input type="range" id="target" min="5" max="60" value="25"><b id="targetVal">25</b></label>
+    <div class="zoom"><button class="icon-btn" id="zOut" aria-label="Zoom out">&minus;</button><span id="zVal">100%</span><button class="icon-btn" id="zIn" aria-label="Zoom in">+</button></div>
+  </div>
+  <div class="split">
+    <section id="viewer" class="viewer"><div id="docHost"></div><div id="loading" class="loading hidden"><div class="spin"></div><span>Opening…</span></div></section>
+    <aside id="panel" class="panel">
+      <div class="summary">
+        <div class="ring"><svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="33" class="ring-bg"/><circle id="ringFg" cx="40" cy="40" r="33" class="ring-fg" pathLength="100"/></svg><div id="ringNum">–</div></div>
+        <div class="sum-text"><div id="sumTitle" class="sum-title">Scanning…</div><div id="sumSub" class="sum-sub"></div></div>
+      </div>
+      <div class="controls">
+        <div class="seg" id="segSort"><button data-v="rank" class="on">Ranked</button><button data-v="doc">In order</button></div>
+        <label class="check"><input type="checkbox" id="showAll"> show all</label>
+        <div class="seg hidden" id="segBy" title="Colour the document by"><button data-v="local" class="on">Humanizer</button><button data-v="checker">Checker</button></div>
+      </div>
+      <div id="list" class="list"></div>
+      <div class="actions">
+        <button class="btn primary wide" id="btnAll">Humanize all flagged</button>
+        <div class="row2">
+          <button class="btn" id="btnVerify"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3Zm-1 12l6-6-1.4-1.4L11 12.2 8.4 9.6 7 11l4 4Z" fill="currentColor"/></svg>Verify</button>
+          <button class="btn" id="btnReview" title="Open a copy with highlights and ranked comments in Word"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4Zm13.7-12.3l1.6-1.6a1 1 0 0 0 0-1.4l-1.6-1.6a1 1 0 0 0-1.4 0l-1.6 1.6 3 3Z" fill="currentColor"/></svg>Highlighted copy</button>
+          <button class="btn" id="btnSave"><svg viewBox="0 0 24 24"><path d="M5 3h11l3 3v15H5V3Zm3 0v5h7V3M8 21v-7h8v7" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>Save</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+  <div class="statusbar"><div id="status">Ready</div><div id="prog" class="prog hidden"><i></i></div></div>
+</main>
+
+<div id="scrim" class="scrim hidden"></div>
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true"></div>
+<div id="toasts"></div>
+<div id="dropveil" class="dropveil hidden"><div>Drop to open</div></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
