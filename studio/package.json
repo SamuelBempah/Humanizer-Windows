@@ -1,7 +1,7 @@
 {
   "name": "humanizer-studio",
   "productName": "Humanizer",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Open any document as it really looks, see the AI-sounding parts ranked, and humanize them.",
   "main": "main.js",
   "type": "commonjs",
@@ -10,7 +10,7 @@
   "scripts": {
     "vendor": "node scripts/vendor.js",
     "start": "npm run vendor && electron .",
-    "test": "node tests/engine.test.mjs",
+    "test": "node tests/engine.test.mjs && node tests/advanced.test.mjs && node tests/learner.test.mjs && node tests/checker.test.js",
     "dist": "npm run vendor && electron-builder --win --publish never",
     "release": "npm run vendor && electron-builder --win --publish always"
   },

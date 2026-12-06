@@ -176,6 +176,13 @@ async function setText(b, text) {
   b.cur = text; await reexplain(b); b.check = null;
   if (S.doc.editable && S.doc.kind !== 'pdf') mark(b.el, b.phrases);
 }
+// The learner (trained on checker verdicts) lives in the engine worker; its state is kept in localStorage.
+const learnKey = 'hz.learn';
+try { const st = localStorage.getItem(learnKey); if (st) engine('learnLoad', JSON.parse(st)).then(n => { S.learned = n; }); } catch {}
+async function trainOn(items) {
+  items = items.filter(x => x.text && typeof x.p === 'number'); if (!items.length) return;
+  try { const r = await engine('learn', { items, save: true }); S.learned = r.n; localStorage.setItem(learnKey, JSON.stringify(r.state)); } catch (e) { console.warn('learn failed', e); }
+}
 let CFG = null; const getCfg = async () => CFG || (CFG = await hz.settings.get());
 const aiReady = c => c.rewriter === 'ai' && c.aiConsent && c.hasOrKey && c.orModel;
 async function aiRewrite(b, n) {
@@ -357,6 +364,7 @@ async function verifyDialog() {
     if (!r.ok) { m.innerHTML = html(`<div class="note"><b>The check didn’t finish.</b><br>${esc(r.error)}</div><div class="m-foot"><button class="btn primary" id="vClose">Close</button></div>`); m.querySelector('#vClose').onclick = closeModal; return; }
     const res = r.result, name = P[prov].name;
     for (const [id, sc] of Object.entries(res.perParagraph)) S.blocks[+id].check = { score: sc, provider: name };
+    trainOn(Object.entries(res.perParagraph).map(([id, sc]) => ({ text: S.blocks[+id].cur, p: sc })));
     S.checks.push({ overall: res.overall, at: res.at, provider: name, chars: res.sentChars });
     $('#segBy').classList.remove('hidden'); S.colorBy = 'checker'; document.querySelectorAll('#segBy button').forEach(x => x.classList.toggle('on', x.dataset.v === 'checker'));
     const worstB = Object.entries(res.perParagraph).sort((a, b) => b[1] - a[1]).slice(0, 3);
@@ -419,6 +427,7 @@ async function refineDialog(prov) {
         const r = await hz.check.run({ provider: prov, paras });
         if (!r.ok) { err = r.error; break; }
         sent += r.result.sentChars; const best = new Map();
+        trainOn(Object.entries(r.result.perParagraph).map(([id, sc]) => ({ text: (meta.get(+id) || {}).t, p: sc })));
         for (const [id, sc] of Object.entries(r.result.perParagraph)) { const x = meta.get(+id); if (x && (!best.has(x.b) || sc < best.get(x.b).sc)) best.set(x.b, { sc, t: x.t }); }
         for (const b of active) {
           const w = best.get(b); if (!w) continue;
@@ -456,11 +465,14 @@ async function settingsDialog() {
     <div class="field"><label class="t">AI checker</label><select id="sProv">${Object.entries(cfg.providers).map(([k, v]) => `<option value="${k}" ${cfg.provider === k ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>
       <input type="password" id="sKey" placeholder="${cfg.hasKey ? 'API key saved — type to replace' : 'Paste your API key'}" style="margin-top:8px" autocomplete="off">
       <div class="note" id="sNote" style="margin-bottom:0"></div></div>
+    <div class="field"><label class="t">Learning</label><div style="display:flex;gap:10px;align-items:center"><span id="sLearn" style="color:var(--muted);font-size:13px"></span><button class="btn sm" id="sLearnReset">Reset</button></div><div class="note" style="margin-bottom:0">Every time a checker scores your text, the rewriter learns which wording it reads as AI. It improves with use and never leaves this computer.</div></div>
     <div class="field"><label class="t">Updates</label><div style="display:flex;gap:10px;align-items:center"><button class="btn sm" id="sUpd">Check for updates</button><span id="sUpdMsg" style="color:var(--muted);font-size:13px"></span></div></div>
     <div class="note">Your documents are processed on this computer. Text only leaves it when you run <b>Verify</b>, and only to the checker you pick.${info.soffice ? '' : ' Older formats (.doc, .ppt, .xls, .rtf, .odt) need the free LibreOffice installed.'}</div>
     <div class="m-foot"><button class="btn primary" id="sDone">Done</button></div>`);
   const note = () => { const p = cfg.providers[m.querySelector('#sProv').value]; m.querySelector('#sNote').innerHTML = `${esc(p.quota)} <a href="${p.keyUrl}" target="_blank" style="color:var(--accent)">Get a key</a>${cfg.canEncrypt ? ' · stored encrypted on this PC' : ''}`; };
   note();
+  const lnote = () => { const n = S.learned || 0; m.querySelector('#sLearn').textContent = n >= 40 ? `Learned from ${n} checked passages — active` : `Learned from ${n} checked passages — activates at 40`; }; lnote();
+  m.querySelector('#sLearnReset').onclick = async () => { await engine('learnReset', {}); localStorage.removeItem(learnKey); S.learned = 0; lnote(); };
   let loaded = false;
   const loadModels = async () => { if (loaded) return; loaded = true; const r = await hz.ai.models(), dl = m.querySelector('#sModels');
     if (!r.ok) { m.querySelector('#sAiNote').textContent = r.error + ' You can still type a model id.'; return; }

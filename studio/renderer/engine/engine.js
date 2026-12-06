@@ -1,5 +1,10 @@
 // Humanizer engine - deterministic, non-AI. Port of the tested Python engine; data tables are exported from it
 // (tools/export_data.py) so both stay in sync. Works in a Web Worker, the renderer, or Node.
+import * as Adv from './advanced.js';
+import * as X from './extra.js';
+import * as L from './learner.js';
+const rank = t => { const s = score(t), l = L.score(t); return l == null ? s : 0.5 * s + 0.5 * l; };
+let ADV = true; export const setAdvanced = v => { ADV = !!v; };
 let D = null, P = null, SWAPPABLE = new Set(), VERB_RES = [], PHRASE_RES = [], CONTRACT_RES = [];
 let LEAD_ALT = '', SPLIT_RE = /,\s+(which|and|but|so|because)\s+(?=(\w+))/gi;
 
@@ -15,7 +20,8 @@ const mean = a => a.reduce((x, y) => x + y, 0) / (a.length || 1);
 const pstdev = a => { const m = mean(a); return Math.sqrt(mean(a.map(x => (x - m) ** 2))); };
 
 export function init(data, profile) {
-  D = data; P = profile;
+  D = { ...data }; P = profile;
+  D.PHRASES = data.PHRASES.concat(X.PHRASES); D.VERBS = data.VERBS.concat(X.VERBS); D.WORD_SWAPS = { ...X.WORD_SWAPS, ...data.WORD_SWAPS };
   D._conn = new Set(D.STRICT_CONN); D._lead = new Set(D.SAFE_LEAD); D._subj = new Set(D.SUBJ);
   D._abbr = new Set(D.ABBR); D._stop = new Set(D.STOPW);
   VERB_RES = [];
@@ -109,7 +115,13 @@ function swap(text, r, strength) {
       return _case(m, o);
     });
   }
-  for (const [re, idx, alts] of VERB_RES) text = sub(text, re, m => r() <= strength ? _case(m, r.choice(alts)[idx]) : m);
+  const AUX = /\b(?:was|were|been|be|is|are|am|being|has|have|had|get|gets|got|getting)\s+(?:\w+ly\s+)?$/i, PP = { showed: 'shown', began: 'begun', chose: 'chosen', got: 'gotten', 'found out': 'found out' };
+  for (const [re, idx, alts] of VERB_RES) text = sub(text, re, (m, off, whole) => {
+    if (r() > strength) return m;
+    let o = r.choice(alts)[idx];
+    if (idx === 2 && AUX.test(whole.slice(Math.max(0, off - 24), off))) o = PP[o] || o;   // "was demonstrated" -> "was shown", not "was showed"
+    return _case(m, o);
+  });
   return text.replace(/\b[A-Za-z][A-Za-z-]+\b/g, w => {
     const o = D.WORD_SWAPS[w.toLowerCase()];
     return (o && r() <= strength) ? _case(w, r.choice(o)) : w;
@@ -175,8 +187,10 @@ function tidy(text) {
 export function rulesRewrite(text, r, strength = 0.8) {
   text = dashes(swap(text, r, strength));
   for (const [re, rep] of CONTRACT_RES) text = sub(text, re, m => r() < 0.6 * strength + 0.2 ? _case(m, rep) : m);
-  const ss = sentences(tidy(text)).map(s => reorder(s, r));
-  return tidy(vary(ss, r, strength).join(' '));
+  let ss = sentences(tidy(text)).map(s => reorder(s, r));
+  if (ADV) ss = ss.map(s => Adv.sentencePass(s, r, strength));
+  const out = tidy(vary(ss, r, strength).join(' '));
+  return ADV ? Adv.fixArticles(out) : out;
 }
 
 
@@ -203,11 +217,12 @@ export function humanizeParagraph(orig, cur, o) {
       c = unmask(c, items);
       if (similarity(orig, c) < o.minSim) continue;
       const ratio = c.length / Math.max(orig.length, 1); if (ratio < 0.6 || ratio > 1.3) continue;
-      cands.push([score(c), c]);
+      cands.push([score(c), c, rank(c)]);
     }
     if (!cands.length) break;
-    cands.sort((a, b) => a[0] - b[0]);
-    if (cands[0][0] < bestS) { bestS = cands[0][0]; best = cands[0][1]; }
+    cands.sort((a, b) => a[2] - b[2]);
+    const top = cands.find(x => x[0] <= bestS + 0.02) || cands[0];
+    if (top[1] !== best && top[0] <= bestS + 0.01) { bestS = Math.min(bestS, top[0]); best = top[1]; }
     if (bestS <= o.localTarget) break;
   }
   return { text: best, before, after: bestS };
@@ -225,7 +240,7 @@ export function candidatesFor(orig, cur, o) {
     const ratio = c.length / Math.max(orig.length, 1); if (ratio < 0.6 || ratio > 1.3) continue;
     seen.add(c); out.push(c);
   }
-  return out;
+  return out.sort((a, b) => rank(a) - rank(b));
 }
 
 /** Is an AI rewrite safe to use? Same facts: numbers, URLs, quotes, citations kept; length and wording sane. */
