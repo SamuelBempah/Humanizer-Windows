@@ -326,7 +326,7 @@ $('#btnSave').onclick = save; $('#btnReview').onclick = highlightedCopy;
 async function verifyDialog() {
   if (!S.doc) return;
   const cfg = await hz.settings.get(), P = cfg.providers;
-  const html = p => `<h2>Verify with an AI checker</h2><p class="sub">Your own score is instant and private. For a second opinion, the document goes to a real checker <b>in parts</b>; you get a score per passage and a final overall result.</p>${p}`;
+  const html = p => `<h2>Verify with an AI checker</h2><p class="sub">Your own score is instant and private. For a second opinion, the document goes to a checker <b>in parts</b>; you get a score per passage and a final overall result.</p>${p}`;
   const m = modal(html(`
     <div class="field"><label class="t">Checker</label><select id="vProv">${Object.entries(P).map(([k, v]) => `<option value="${k}" ${cfg.provider === k ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></div>
     <div class="field"><label class="t">What to send</label><div class="seg2" id="vScope">
@@ -345,7 +345,7 @@ async function verifyDialog() {
     return pl;
   }
   let pl = await plan();
-  const upd = () => (m.querySelector('#vRun').disabled = !(m.querySelector('#vOk').checked && pl.chunks && cfg.hasKey));
+  const upd = () => (m.querySelector('#vRun').disabled = !(m.querySelector('#vOk').checked && pl.chunks && (m.querySelector('#vProv').value === 'openrouter' ? cfg.hasOrKey && cfg.orModel : cfg.hasKey)));
   m.addEventListener('change', async e => { if (e.target.id === 'vProv') { await hz.settings.set({ provider: e.target.value }); cfg.provider = e.target.value; } if (e.target.name === 'sc' || e.target.id === 'vProv') pl = await plan(); upd(); });
   m.querySelector('#vCancel').onclick = closeModal;
   m.querySelector('#vRun').onclick = async () => {
@@ -364,6 +364,7 @@ async function verifyDialog() {
     m.innerHTML = html(`<div class="big">${pct(res.overall)}<small>% AI-like</small>${delta != null ? `<span class="delta">${delta <= 0 ? '↓' : '↑'} ${Math.abs(delta)} since last check</span>` : ''}</div>
       <p class="sub" style="margin-top:6px">${esc(name)}’s overall verdict across ${res.chunks} part${res.chunks > 1 ? 's' : ''} (character-weighted).</p>
       ${worstB.length ? `<div class="note"><b>Highest remaining passages</b><br>${worstB.map(([id, s]) => `#${S.blocks[+id].rank || '–'} · ${pct(s)}% — ${esc(S.blocks[+id].cur.slice(0, 70))}…`).join('<br>')}</div>` : ''}
+      ${prov === 'openrouter' ? `<div class="note">This is an AI model’s opinion, not a dedicated detector — treat it as a rough guide.</div>` : ''}
       <div class="note">The document is now coloured by the checker’s verdict (toggle above the list). Edit or humanize the top ones, then run the check again — unchanged parts come from cache and cost nothing.</div>
       <div class="m-foot"><button class="btn" id="vRefine">Improve with ${esc(name)}</button><button class="btn primary" id="vClose">Done</button></div>`);
     m.querySelector('#vClose').onclick = closeModal; m.querySelector('#vRefine').onclick = () => refineDialog(prov); await refreshAll();
@@ -371,6 +372,16 @@ async function verifyDialog() {
   m.querySelector('#vOk').onchange = upd; upd();
 }
 $('#btnVerify').onclick = verifyDialog;
+// One-time notice when AI access ships inside the app: nothing is sent until the person agrees.
+async function firstRun() {
+  const c = await getCfg(); if (!c.embedded || c.aiAsked) return;
+  const m = modal(`<h2>AI-powered rewriting</h2><p class="sub">Humanizer can rewrite passages and give a second opinion using AI through OpenRouter. Only the passages you choose to rewrite or check are sent, never the whole file unless you pick “Whole document”. Prefer to stay offline? The built-in rules still work.</p>
+    <div class="m-foot"><button class="btn ghost" id="fOff">Offline rules only</button><button class="btn primary" id="fOn">Allow AI</button></div>`);
+  const done = async on => { await hz.settings.set({ aiAsked: true, aiConsent: on, rewriter: on ? 'ai' : 'rules' }); CFG = null; closeModal(); };
+  m.querySelector('#fOn').onclick = () => done(true); m.querySelector('#fOff').onclick = () => done(false);
+}
+setTimeout(firstRun, 2600);
+
 
 // ------------------------------------------------- improve against the real checker (closed loop)
 // The built-in score is only an estimate. Here each flagged passage gets several rewrite candidates; the checker
@@ -435,9 +446,9 @@ async function settingsDialog() {
   const m = modal(`<h2>Settings</h2><p class="sub">Humanizer ${esc(info.version)}</p>
     <div class="field"><label class="t">Appearance</label><div class="seg" id="sTheme" style="display:flex">${['system', 'dark', 'light'].map(t => `<button data-v="${t}" class="${prefs.theme === t ? 'on' : ''}" style="flex:1">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div></div>
     <div class="field"><label class="t">Accent</label><div class="swatches" id="sPal"><div class="sw ${prefs.palette === 'auto' ? 'on' : ''}" data-v="auto" style="background:conic-gradient(#5EEAB0,#4FC3FF,#FF7A3D,#FF6B9A,#5EEAB0)" title="Auto — changes with the time of day"></div>${Object.entries(sw).map(([k, c]) => `<div class="sw ${prefs.palette === k ? 'on' : ''}" data-v="${k}" style="background:${c}" title="${k}"></div>`).join('')}</div></div>
-    <div class="field"><label class="t">Rewriting</label><select id="sRw"><option value="rules" ${cfg.rewriter !== 'ai' ? 'selected' : ''}>Rules — offline, free, gentle</option><option value="ai" ${cfg.rewriter === 'ai' ? 'selected' : ''}>AI through OpenRouter — stronger, needs a key</option></select>
+    <div class="field"><label class="t">Rewriting</label><select id="sRw"><option value="rules" ${cfg.rewriter !== 'ai' ? 'selected' : ''}>Rules — offline, free, gentle</option><option value="ai" ${cfg.rewriter === 'ai' ? 'selected' : ''}>AI through OpenRouter — stronger</option></select>
       <div id="sAi" class="${cfg.rewriter === 'ai' ? '' : 'hidden'}" style="margin-top:8px">
-        <input type="password" id="sOrKey" placeholder="${cfg.hasOrKey ? 'OpenRouter key saved — type to replace' : 'Paste your OpenRouter key'}" autocomplete="off">
+        ${cfg.embedded ? '<div class="note" style="margin-bottom:0">AI access is built into this app — no key needed.</div>' : `<input type="password" id="sOrKey" placeholder="${cfg.hasOrKey ? 'OpenRouter key saved — type to replace' : 'Paste your OpenRouter key'}" autocomplete="off">`}
         <input id="sModel" list="sModels" placeholder="Model, e.g. type to search" value="${esc(cfg.orModel)}" style="margin-top:8px" autocomplete="off"><datalist id="sModels"></datalist>
         <label class="consent" style="margin-top:8px"><input type="checkbox" id="sAiOk" ${cfg.aiConsent ? 'checked' : ''}><span>I understand passages are sent to OpenRouter and the model provider when I rewrite.</span></label>
         <div class="note" id="sAiNote" style="margin-bottom:0">Models are billed per use by OpenRouter; models marked free cost nothing. <a href="https://openrouter.ai/keys" target="_blank" style="color:var(--accent)">Get a key</a></div></div></div>
@@ -461,7 +472,7 @@ async function settingsDialog() {
   m.querySelector('#sProv').onchange = async e => { await hz.settings.set({ provider: e.target.value }); note(); };
   m.querySelector('#sUpd').onclick = async () => { m.querySelector('#sUpdMsg').textContent = info.packaged ? 'Checking…' : 'Updates work in the installed app.'; if (info.packaged) { const ok = await hz.update.check(); if (!ok) m.querySelector('#sUpdMsg').textContent = 'Couldn’t reach the update server.'; } };
   m.querySelector('#sDone').onclick = async () => {
-    const rw = m.querySelector('#sRw').value, ok = m.querySelector('#sAiOk').checked, ork = m.querySelector('#sOrKey').value.trim(), model = m.querySelector('#sModel').value.trim();
+    const rw = m.querySelector('#sRw').value, ok = m.querySelector('#sAiOk').checked, ork = (m.querySelector('#sOrKey') || { value: '' }).value.trim(), model = m.querySelector('#sModel').value.trim();
     await hz.settings.set({ rewriter: rw, aiConsent: ok, orModel: model, ...(ork ? { orKey: ork } : {}) }); CFG = null;
     if (rw === 'ai') { const c = await getCfg(); if (!aiReady(c)) toast('AI rewriting not ready', 'Add the OpenRouter key, pick a model and tick the consent box.', 'err', 7000); }
     const k = m.querySelector('#sKey').value.trim(); if (k) { await hz.settings.set({ provider: m.querySelector('#sProv').value, key: k }); toast('API key saved', 'Stored on this computer.', '', 3000); } closeModal(); };

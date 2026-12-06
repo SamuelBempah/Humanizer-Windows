@@ -1,7 +1,7 @@
 {
   "name": "humanizer-studio",
   "productName": "Humanizer",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "Open any document as it really looks, see the AI-sounding parts ranked, and humanize them.",
   "main": "main.js",
   "type": "commonjs",
@@ -41,6 +41,7 @@
       "preload.js",
       "checker.js",
       "ai.js",
+      "embedded.json",
       "splash.html",
       "renderer/**/*",
       "build/icon.png",

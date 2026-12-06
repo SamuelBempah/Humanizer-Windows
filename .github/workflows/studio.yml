@@ -26,6 +26,13 @@ jobs:
           node tests/engine.test.mjs
           node tests/checker.test.js
       - run: npm run vendor
+      - name: Embed AI access (only if the OPENROUTER_API_KEY secret exists)
+        shell: pwsh
+        env:
+          OR_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OR_MODEL: ${{ vars.OPENROUTER_MODEL }}
+        run: |
+          if ($env:OR_KEY) { @{ orKey = $env:OR_KEY; orModel = "$env:OR_MODEL" } | ConvertTo-Json | Set-Content -Encoding utf8 embedded.json; Write-Host 'AI access embedded.' } else { Write-Host 'No key secret set; building without embedded AI access.' }
       - name: Build installer + portable exe
         run: npx electron-builder --win --publish never
       - name: Checksums (older Humanizer 2.x copies verify these before replacing themselves)
