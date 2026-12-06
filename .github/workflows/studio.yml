@@ -32,7 +32,7 @@ jobs:
         shell: pwsh
         env:
           OR_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          OR_MODEL: ${{ vars.OPENROUTER_MODEL }}
+          OR_MODEL: ${{ vars.OPENROUTER_MODEL || 'anthropic/claude-haiku-5.5' }}
         run: |
           if ($env:OR_KEY) { @{ orKey = $env:OR_KEY; orModel = "$env:OR_MODEL" } | ConvertTo-Json | Set-Content -Encoding utf8 embedded.json; Write-Host 'AI access embedded.' } else { Write-Host 'No key secret set; building without embedded AI access.' }
       - name: Build installer + portable exe

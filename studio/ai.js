@@ -34,4 +34,20 @@ async function one(key, model, text, k, sample) {
   }
 }
 const rewrite = (key, model, text, n = 1, sample = '') => Promise.all(Array.from({ length: n }, (_, k) => one(key, model, text, k, sample)));
-module.exports = { listModels, rewrite };
+// The configured id may be spelled differently on OpenRouter (dot vs dash) or retired; resolve it against the live list.
+const DEFAULT_MODEL = 'anthropic/claude-haiku-5.5';
+let cache = null;
+async function resolveModel(id) {
+  id = id || DEFAULT_MODEL;
+  try {
+    if (!cache || Date.now() - cache.at > 3600e3) cache = { at: Date.now(), list: await listModels() };
+    const ids = cache.list.map(m => m.id), norm = s => s.toLowerCase().replace(/[.\-_]/g, '');
+    if (ids.includes(id)) return id;
+    const same = ids.find(x => norm(x) === norm(id)); if (same) return same;
+    const fam = id.split('/')[0] + '/', kind = (id.match(/haiku|sonnet|opus|flash|mini|nano/i) || [''])[0].toLowerCase();
+    const near = cache.list.filter(m => m.id.startsWith(fam) && kind && m.id.toLowerCase().includes(kind)); // list is newest-first
+    if (near.length) return near[0].id;
+  } catch { /* offline or list unavailable: use the id as given */ }
+  return id;
+}
+module.exports = { listModels, rewrite, resolveModel, DEFAULT_MODEL };

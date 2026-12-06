@@ -99,14 +99,14 @@ ipcMain.handle('settings:set', (e, { provider, key, orKey, orModel, rewriter, ai
 const getKey = () => { const s = readJson('settings.json', {}); if (!s.keyEnc) return ''; try { return s.keyEnc.startsWith('plain:') ? Buffer.from(s.keyEnc.slice(6), 'base64').toString() : safeStorage.decryptString(Buffer.from(s.keyEnc, 'base64')); } catch { return ''; } };
 const AI = require('./ai');
 const embedded = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'embedded.json'), 'utf8').replace(/^\uFEFF/, '')); } catch { return {}; } })();
-const orKeyOf = s => dec(s.orKeyEnc) || embedded.orKey || '', orModelOf = s => s.orModel || embedded.orModel || '';
+const orKeyOf = s => dec(s.orKeyEnc) || embedded.orKey || '', orModelOf = s => s.orModel || embedded.orModel || require('./ai').DEFAULT_MODEL;
 ipcMain.handle('ai:models', async () => { try { return { ok: true, models: await AI.listModels() }; } catch (e) { return { ok: false, error: e.message }; } });
 ipcMain.handle('ai:rewrite', async (e, { text, n }) => {
   const s = readJson('settings.json', {});
   if (!s.aiConsent) return { ok: false, error: 'Turn on AI rewriting in Settings first.' };
   const key = orKeyOf(s); if (!key) return { ok: false, error: 'Add your OpenRouter key in Settings.' };
   if (!orModelOf(s)) return { ok: false, error: 'Pick a model in Settings.' };
-  try { return { ok: true, texts: await AI.rewrite(key, orModelOf(s), String(text).slice(0, 12000), Math.min(Math.max(+n || 1, 1), 4), s.styleSample || '') }; } catch (err) { return { ok: false, error: err.message }; }
+  try { return { ok: true, texts: await AI.rewrite(key, await AI.resolveModel(orModelOf(s)), String(text).slice(0, 12000), Math.min(Math.max(+n || 1, 1), 4), s.styleSample || '') }; } catch (err) { return { ok: false, error: err.message }; }
 });
 ipcMain.handle('recent:get', () => readJson('recent.json', []).filter(r => fs.existsSync(r.path)));
 ipcMain.handle('recent:add', (e, r) => { const l = [r, ...readJson('recent.json', []).filter(x => x.path !== r.path)].slice(0, 8); writeJson('recent.json', l); });
@@ -115,7 +115,7 @@ ipcMain.handle('recent:add', (e, r) => { const l = [r, ...readJson('recent.json'
 ipcMain.handle('check:plan', (e, { provider, paras }) => checker.plan(provider, paras, provider === 'openrouter' ? orModelOf(readJson('settings.json', {})) : ''));
 ipcMain.handle('check:run', async (e, { provider, paras }) => {
   abort = new AbortController();
-  try { return { ok: true, result: await (() => { const s = readJson('settings.json', {}); return checker.run(provider, provider === 'openrouter' ? orKeyOf(s) : getKey(), paras, p => e.sender.send('check:progress', p), abort.signal, provider === 'openrouter' ? orModelOf(s) : ''); })() }; }
+  try { return { ok: true, result: await (() => { const s = readJson('settings.json', {}); return (async () => { const model = provider === 'openrouter' ? await AI.resolveModel(orModelOf(s)) : ''; return checker.run(provider, provider === 'openrouter' ? orKeyOf(s) : getKey(), paras, p => e.sender.send('check:progress', p), abort.signal, model); })(); })() }; }
   catch (err) { return { ok: false, error: err.message }; }
 });
 ipcMain.handle('check:cancel', () => abort && abort.abort());
