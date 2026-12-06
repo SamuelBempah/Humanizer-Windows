@@ -380,7 +380,7 @@ async function firstRun() {
   const done = async on => { await hz.settings.set({ aiAsked: true, aiConsent: on, rewriter: on ? 'ai' : 'rules' }); CFG = null; closeModal(); };
   m.querySelector('#fOn').onclick = () => done(true); m.querySelector('#fOff').onclick = () => done(false);
 }
-setTimeout(firstRun, 2600);
+
 
 
 // ------------------------------------------------- improve against the real checker (closed loop)
@@ -446,7 +446,7 @@ async function settingsDialog() {
   const m = modal(`<h2>Settings</h2><p class="sub">Humanizer ${esc(info.version)}</p>
     <div class="field"><label class="t">Appearance</label><div class="seg" id="sTheme" style="display:flex">${['system', 'dark', 'light'].map(t => `<button data-v="${t}" class="${prefs.theme === t ? 'on' : ''}" style="flex:1">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div></div>
     <div class="field"><label class="t">Accent</label><div class="swatches" id="sPal"><div class="sw ${prefs.palette === 'auto' ? 'on' : ''}" data-v="auto" style="background:conic-gradient(#5EEAB0,#4FC3FF,#FF7A3D,#FF6B9A,#5EEAB0)" title="Auto — changes with the time of day"></div>${Object.entries(sw).map(([k, c]) => `<div class="sw ${prefs.palette === k ? 'on' : ''}" data-v="${k}" style="background:${c}" title="${k}"></div>`).join('')}</div></div>
-    <div class="field"><label class="t">Rewriting</label><select id="sRw"><option value="rules" ${cfg.rewriter !== 'ai' ? 'selected' : ''}>Rules — offline, free, gentle</option><option value="ai" ${cfg.rewriter === 'ai' ? 'selected' : ''}>AI through OpenRouter — stronger</option></select>
+    <div class="field"><label class="t">Rewriting</label><select id="sRw"><option value="rules" ${cfg.rewriter !== 'ai' ? 'selected' : ''}>Built-in rules — offline, free (recommended)</option><option value="ai" ${cfg.rewriter === 'ai' ? 'selected' : ''}>AI through OpenRouter — stronger</option></select>
       <div id="sAi" class="${cfg.rewriter === 'ai' ? '' : 'hidden'}" style="margin-top:8px">
         ${cfg.embedded ? '<div class="note" style="margin-bottom:0">AI access is built into this app — no key needed.</div>' : `<input type="password" id="sOrKey" placeholder="${cfg.hasOrKey ? 'OpenRouter key saved — type to replace' : 'Paste your OpenRouter key'}" autocomplete="off">`}
         <input id="sModel" list="sModels" placeholder="Model, e.g. type to search" value="${esc(cfg.orModel)}" style="margin-top:8px" autocomplete="off"><datalist id="sModels"></datalist>

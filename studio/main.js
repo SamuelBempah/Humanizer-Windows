@@ -78,7 +78,7 @@ ipcMain.handle('file:convert', async (e, { path: src, to }) => {
 // ------------------------------------------------------------------------- settings / recents
 ipcMain.handle('settings:get', () => {
   const s = readJson('settings.json', {});
-  return { provider: s.provider || 'openrouter', hasKey: !!s.keyEnc, hasOrKey: !!(s.orKeyEnc || embedded.orKey), embedded: !!embedded.orKey, aiAsked: !!s.aiAsked, orModel: orModelOf(s), rewriter: s.rewriter || (embedded.orKey ? 'ai' : 'rules'), aiConsent: !!s.aiConsent, styleSample: s.styleSample || '', canEncrypt: safeStorage.isEncryptionAvailable(), providers: Object.fromEntries(Object.entries(PROVIDERS).map(([k, v]) => [k, { name: v.name, host: v.host, quota: v.quota, keyUrl: v.keyUrl }])) };
+  return { provider: s.provider || 'openrouter', hasKey: !!s.keyEnc, hasOrKey: !!(s.orKeyEnc || embedded.orKey), embedded: !!embedded.orKey, aiAsked: !!s.aiAsked, orModel: orModelOf(s), rewriter: s.rewriter || 'rules', aiConsent: !!s.aiConsent, styleSample: s.styleSample || '', canEncrypt: safeStorage.isEncryptionAvailable(), providers: Object.fromEntries(Object.entries(PROVIDERS).map(([k, v]) => [k, { name: v.name, host: v.host, quota: v.quota, keyUrl: v.keyUrl }])) };
 });
 const enc = v => safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(v).toString('base64') : 'plain:' + Buffer.from(v).toString('base64');
 const dec = v => { if (!v) return ''; try { return v.startsWith('plain:') ? Buffer.from(v.slice(6), 'base64').toString() : safeStorage.decryptString(Buffer.from(v, 'base64')); } catch { return ''; } };
