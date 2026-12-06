@@ -78,17 +78,32 @@ ipcMain.handle('file:convert', async (e, { path: src, to }) => {
 // ------------------------------------------------------------------------- settings / recents
 ipcMain.handle('settings:get', () => {
   const s = readJson('settings.json', {});
-  return { provider: s.provider || 'sapling', hasKey: !!s.keyEnc, canEncrypt: safeStorage.isEncryptionAvailable(), providers: Object.fromEntries(Object.entries(PROVIDERS).map(([k, v]) => [k, { name: v.name, host: v.host, quota: v.quota, keyUrl: v.keyUrl }])) };
+  return { provider: s.provider || 'sapling', hasKey: !!s.keyEnc, hasOrKey: !!s.orKeyEnc, orModel: s.orModel || '', rewriter: s.rewriter || 'rules', aiConsent: !!s.aiConsent, canEncrypt: safeStorage.isEncryptionAvailable(), providers: Object.fromEntries(Object.entries(PROVIDERS).map(([k, v]) => [k, { name: v.name, host: v.host, quota: v.quota, keyUrl: v.keyUrl }])) };
 });
-ipcMain.handle('settings:set', (e, { provider, key }) => {
+const enc = v => safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(v).toString('base64') : 'plain:' + Buffer.from(v).toString('base64');
+const dec = v => { if (!v) return ''; try { return v.startsWith('plain:') ? Buffer.from(v.slice(6), 'base64').toString() : safeStorage.decryptString(Buffer.from(v, 'base64')); } catch { return ''; } };
+ipcMain.handle('settings:set', (e, { provider, key, orKey, orModel, rewriter, aiConsent }) => {
   const s = readJson('settings.json', {});
   if (provider) s.provider = provider;
+  if (typeof orKey === 'string') { if (!orKey) delete s.orKeyEnc; else s.orKeyEnc = enc(orKey); }
+  if (typeof orModel === 'string') s.orModel = orModel;
+  if (rewriter === 'rules' || rewriter === 'ai') s.rewriter = rewriter;
+  if (typeof aiConsent === 'boolean') s.aiConsent = aiConsent;
   if (typeof key === 'string') {
     if (!key) delete s.keyEnc; else s.keyEnc = safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(key).toString('base64') : 'plain:' + Buffer.from(key).toString('base64');
   }
-  writeJson('settings.json', s); return { ok: true, hasKey: !!s.keyEnc };
+  writeJson('settings.json', s); return { ok: true, hasKey: !!s.keyEnc, hasOrKey: !!s.orKeyEnc };
 });
 const getKey = () => { const s = readJson('settings.json', {}); if (!s.keyEnc) return ''; try { return s.keyEnc.startsWith('plain:') ? Buffer.from(s.keyEnc.slice(6), 'base64').toString() : safeStorage.decryptString(Buffer.from(s.keyEnc, 'base64')); } catch { return ''; } };
+const AI = require('./ai');
+ipcMain.handle('ai:models', async () => { try { return { ok: true, models: await AI.listModels() }; } catch (e) { return { ok: false, error: e.message }; } });
+ipcMain.handle('ai:rewrite', async (e, { text, n }) => {
+  const s = readJson('settings.json', {});
+  if (!s.aiConsent) return { ok: false, error: 'Turn on AI rewriting in Settings first.' };
+  const key = dec(s.orKeyEnc); if (!key) return { ok: false, error: 'Add your OpenRouter key in Settings.' };
+  if (!s.orModel) return { ok: false, error: 'Pick a model in Settings.' };
+  try { return { ok: true, texts: await AI.rewrite(key, s.orModel, String(text).slice(0, 12000), Math.min(Math.max(+n || 1, 1), 4)) }; } catch (err) { return { ok: false, error: err.message }; }
+});
 ipcMain.handle('recent:get', () => readJson('recent.json', []).filter(r => fs.existsSync(r.path)));
 ipcMain.handle('recent:add', (e, r) => { const l = [r, ...readJson('recent.json', []).filter(x => x.path !== r.path)].slice(0, 8); writeJson('recent.json', l); });
 

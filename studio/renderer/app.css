@@ -129,7 +129,7 @@ mark.hzph{background:none;color:inherit;border-bottom:2px dotted var(--accent)}
 .modal{position:fixed;z-index:21;left:50%;top:50%;transform:translate(-50%,-50%);width:min(560px,calc(100vw - 40px));max-height:calc(100vh - 80px);overflow:auto;background:var(--surface);border:1px solid var(--outline);border-radius:22px;box-shadow:var(--shadow);padding:26px 28px}
 .modal h2{font:700 26px var(--serif);letter-spacing:-.02em;margin-bottom:6px}.modal p.sub{color:var(--muted);margin-bottom:18px}
 .modal .field{margin:16px 0}.modal label.t{display:block;font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);font-weight:700;margin-bottom:7px}
-.modal select,.modal input[type=password],.modal input[type=text]{width:100%;height:40px;border-radius:11px;border:1px solid var(--outline);background:var(--bg);color:var(--on);padding:0 12px;font:inherit}
+.modal select,.modal input[type=password],.modal input[type=text],.modal input:not([type]){width:100%;height:40px;border-radius:11px;border:1px solid var(--outline);background:var(--bg);color:var(--on);padding:0 12px;font:inherit}
 .modal select:focus,.modal input:focus{outline:2px solid var(--accent);outline-offset:1px}
 .m-foot{display:flex;gap:10px;justify-content:flex-end;margin-top:22px}
 .swatches{display:flex;gap:10px}.sw{width:38px;height:38px;border-radius:50%;border:3px solid var(--surface);box-shadow:0 0 0 1px var(--outline);cursor:pointer;display:grid;place-items:center;font-size:10px;font-weight:800}.sw.on{box-shadow:0 0 0 2px var(--on)}

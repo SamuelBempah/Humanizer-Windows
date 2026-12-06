@@ -227,3 +227,13 @@ export function candidatesFor(orig, cur, o) {
   }
   return out;
 }
+
+/** Is an AI rewrite safe to use? Same facts: numbers, URLs, quotes, citations kept; length and wording sane. */
+export function vet(orig, text) {
+  if (!text || text === orig) return false;
+  const nums = t => (t.match(/\d[\d.,]*/g) || []).map(x => x.replace(/[.,]$/, '')).sort().join('|');
+  if (nums(orig) !== nums(text)) return false;
+  const [, items] = mask(orig); if (!items.every(s => text.includes(s))) return false;
+  const ratio = text.length / Math.max(orig.length, 1); if (ratio < 0.55 || ratio > 1.5) return false;
+  return similarity(orig, text) >= 0.3;
+}

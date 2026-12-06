@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('hz', {
   save: a => inv('file:save', a), saveTemp: a => inv('file:saveTemp', a), launch: p => inv('file:launch', p), reveal: p => inv('file:reveal', p),
   convert: a => inv('file:convert', a),
   settings: { get: () => inv('settings:get'), set: a => inv('settings:set', a) },
+  ai: { models: () => inv('ai:models'), rewrite: a => inv('ai:rewrite', a) },
   recent: { get: () => inv('recent:get'), add: r => inv('recent:add', r) },
   check: { plan: a => inv('check:plan', a), run: a => inv('check:run', a), cancel: () => inv('check:cancel'), onProgress: f => on('check:progress', f) },
   update: { check: () => inv('update:check'), download: () => inv('update:download'), install: () => inv('update:install'),

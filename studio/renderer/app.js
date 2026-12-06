@@ -103,7 +103,7 @@ function cardHTML(b) {
         ${b.check ? `<span class="pill chk" title="${esc(b.check.provider)} verdict">${esc(b.check.provider)} ${pct(b.check.score)}</span>` : ''}</div>
       <div class="snip">${esc(b.cur)}</div>
       ${b.reasons.length ? `<div class="tags">${b.reasons.slice(0, 3).map(r => `<span class="tag" title="${esc(r.detail)}">${esc(r.label)}</span>`).join('')}</div>` : ''}
-      ${b.stuck ? `<div class="note">Plain formal writing, nothing safe to change automatically.</div>` : ''}
+      ${b.stuck ? `<div class="note">${esc(b.stuckMsg || 'Plain formal writing, nothing safe to change automatically.')}</div>` : ''}
       <div class="c-actions">
         <button class="btn sm primary" data-act="h" ${S.busy ? 'disabled' : ''}>${b.working ? '<i class="bspin"></i>Humanizing' : 'Humanize'}</button>
         <button class="btn sm" data-act="u" ${b.hist.length ? '' : 'disabled'}>Undo</button>
@@ -176,16 +176,28 @@ async function setText(b, text) {
   b.cur = text; await reexplain(b); b.check = null;
   if (S.doc.editable && S.doc.kind !== 'pdf') mark(b.el, b.phrases);
 }
+let CFG = null; const getCfg = async () => CFG || (CFG = await hz.settings.get());
+const aiReady = c => c.rewriter === 'ai' && c.aiConsent && c.hasOrKey && c.orModel;
+async function aiRewrite(b, n) {
+  const r = await hz.ai.rewrite({ text: b.cur, n }); if (!r.ok) throw new Error(r.error);
+  const ok = await engine('vet', { orig: b.orig, texts: r.texts }); return r.texts.filter((t, i) => ok[i]);
+}
 async function humanize(b) {
+  if (aiReady(await getCfg())) {
+    let c = await aiRewrite(b, 1); if (!c.length) c = await aiRewrite(b, 2);
+    if (!c.length) { b.stuck = true; b.stuckMsg = 'The AI rewrite changed facts or numbers, so your original was kept.'; return false; }
+    b.stuck = false; b.hist.push({ text: b.cur, score: b.score }); b.touched = true; await setText(b, c[0]); return true;
+  }
   const o = { localTarget: Math.max(0.02, Math.min(S.target, b.score - 0.08)), candidates: 10, maxRounds: 4, minSim: 0.55, seed: ++b.clicks };
   const r = await engine('humanize', { orig: b.orig, cur: b.cur, opts: o });
-  if (r.text === b.cur) { if (b.score > S.target) b.stuck = true; return false; }
+  if (r.text === b.cur) { if (b.score > S.target) { b.stuck = true; b.stuckMsg = ''; } return false; }
   b.stuck = false;
   b.hist.push({ text: b.cur, score: b.score }); b.touched = true; await setText(b, r.text); return true;
 }
 async function humanizeOne(b) {
   if (S.busy) return; S.busy = true; b.stuck = false; b.working = true; setStatus('Humanizing…'); renderList();
   try { const ok = await humanize(b); if (!ok) toast('Nothing safe to change here', 'This passage reads as plain formal writing with no stock phrases or habits to fix, so I left it alone. Edit it by hand if you want it different.'); }
+  catch (e) { toast('Couldn’t rewrite', e.message || String(e), 'err', 8000); }
   finally { b.working = false; S.busy = false; setStatus('Ready'); await refreshAll(); }
 }
 async function undoOne(b) {
@@ -196,19 +208,20 @@ async function humanizeAll() {
   if (S.busy) return; const todo = visible().filter(isFlag); if (!todo.length) return;
   S.busy = true; $('#btnAll').disabled = true; $('#btnAll').innerHTML = '<i class="bspin"></i>Humanizing…';
   try {
-    let prev = null;
+    const ai = aiReady(await getCfg()); let prev = null;
     for (const [i, b] of todo.entries()) {
       const t0 = performance.now(), old = S.sel; S.sel = b.idx; b.working = true;
       if (old != null && S.blocks[old] && S.blocks[old] !== b) paintBlock(S.blocks[old]);
       paintBlock(b); patchCard(b); const card = $(`.card[data-i="${b.idx}"]`); if (card) glide(card, true); glide(b.el, true);
       setStatus(`Humanizing ${i + 1} of ${todo.length}…`); setProg(i / todo.length);
       await frame();                                                        // let the highlight + card paint before the work starts
-      for (let t = 0; t < 3; t++) { const ok = await humanize(b); if (!ok || b.score <= S.target) break; }
+      for (let t = 0; t < (ai ? 1 : 3); t++) { const ok = await humanize(b); if (!ok || (!ai && b.score <= S.target)) break; }
       b.working = false; paintBlock(b); patchCard(b);
       const rest = 150 - (performance.now() - t0); if (rest > 0) await sleep(rest);   // steady pace, so it reads as a smooth sweep
       setProg((i + 1) / todo.length);
     }
-  } finally { S.blocks.forEach(x => x.working = false); S.busy = false; setProg(null); setStatus('Ready'); await refreshAll(); }
+  } catch (e) { toast('Stopped', e.message || String(e), 'err', 9000); }
+  finally { S.blocks.forEach(x => x.working = false); S.busy = false; setProg(null); setStatus('Ready'); await refreshAll(); }
   const left = S.blocks.filter(isFlag).length, none = todo.filter(b => b.stuck).length, did = todo.filter(changed).length;
   toast('Done', `${did} passage${did === 1 ? '' : 's'} rewritten.` + (none ? ` ${none} read as plain formal writing with nothing safe to change — they’re marked, edit by hand if needed.` : '') + (left ? ` ${left} still above your target; press Humanize again for another pass.` : ''));
 }
@@ -365,9 +378,9 @@ $('#btnVerify').onclick = verifyDialog;
 async function refineDialog(prov) {
   const cfg = await hz.settings.get(), name = cfg.providers[prov].name;
   const hot = () => S.blocks.filter(b => b.eligible && b.check && b.check.score > S.target);
-  S.blocks.forEach(b => (b.refineDone = false));
+  S.blocks.forEach(b => (b.refineDone = false)); CFG = cfg;
   if (!hot().length) { toast('Nothing to improve', `${name} rates every checked passage at or below your “Flag above” level.`); return; }
-  const m = modal(`<h2>Improve with ${esc(name)}</h2><p class="sub">Tries several rewrites of each passage ${esc(name)} still rates above ${pct(S.target)}%, asks ${esc(name)} which reads most human, and keeps only real improvements. Everything is undoable.</p>
+  const m = modal(`<h2>Improve with ${esc(name)}</h2><p class="sub">Tries several ${aiReady(cfg) ? 'AI ' : ''}rewrites of each passage ${esc(name)} still rates above ${pct(S.target)}%, asks ${esc(name)} which reads most human, and keeps only real improvements. Everything is undoable.</p>
     <div class="field"><label class="t">Rewrites tried per passage</label><select id="rK"><option>2</option><option selected>3</option><option>4</option></select></div>
     <div class="field"><label class="t">Rounds</label><select id="rR"><option>1</option><option>2</option><option selected>3</option></select></div>
     <div id="rPlan" class="note"></div>
@@ -381,12 +394,12 @@ async function refineDialog(prov) {
     const K = +m.querySelector('#rK').value, R = +m.querySelector('#rR').value; let stop = false, err = null, improved = 0, sent = 0;
     m.innerHTML = `<h2>Improving with ${esc(name)}</h2><div class="mprog"><i id="rBar"></i></div><div id="rMsg" class="sub">Preparing rewrites…</div><div class="m-foot"><button class="btn" id="rStop">Stop</button></div>`;
     m.querySelector('#rStop').onclick = () => { stop = true; hz.check.cancel(); };
-    S.busy = true; const off = hz.check.onProgress(p => { m.querySelector('#rBar').style.width = (p.done / p.total * 100) + '%'; });
+    const ai = aiReady(await getCfg()); S.busy = true; const off = hz.check.onProgress(p => { m.querySelector('#rBar').style.width = (p.done / p.total * 100) + '%'; });
     try {
       for (let rd = 0; rd < R && !stop; rd++) {
         const active = hot().filter(b => !b.refineDone), paras = [], meta = new Map();
         for (const b of active) {
-          const cs = await engine('candidates', { orig: b.orig, cur: b.cur, opts: { k: K, tries: K * 5, minSim: 0.55, seed: ++b.clicks } });
+          const cs = ai ? await aiRewrite(b, K) : await engine('candidates', { orig: b.orig, cur: b.cur, opts: { k: K, tries: K * 5, minSim: 0.55, seed: ++b.clicks } });
           if (!cs.length) { b.refineDone = true; continue; }
           cs.forEach((t, k) => { const id = b.idx * 100 + k; paras.push({ id, text: t }); meta.set(id, { b, t }); });
         }
@@ -422,6 +435,12 @@ async function settingsDialog() {
   const m = modal(`<h2>Settings</h2><p class="sub">Humanizer ${esc(info.version)}</p>
     <div class="field"><label class="t">Appearance</label><div class="seg" id="sTheme" style="display:flex">${['system', 'dark', 'light'].map(t => `<button data-v="${t}" class="${prefs.theme === t ? 'on' : ''}" style="flex:1">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div></div>
     <div class="field"><label class="t">Accent</label><div class="swatches" id="sPal"><div class="sw ${prefs.palette === 'auto' ? 'on' : ''}" data-v="auto" style="background:conic-gradient(#5EEAB0,#4FC3FF,#FF7A3D,#FF6B9A,#5EEAB0)" title="Auto — changes with the time of day"></div>${Object.entries(sw).map(([k, c]) => `<div class="sw ${prefs.palette === k ? 'on' : ''}" data-v="${k}" style="background:${c}" title="${k}"></div>`).join('')}</div></div>
+    <div class="field"><label class="t">Rewriting</label><select id="sRw"><option value="rules" ${cfg.rewriter !== 'ai' ? 'selected' : ''}>Rules — offline, free, gentle</option><option value="ai" ${cfg.rewriter === 'ai' ? 'selected' : ''}>AI through OpenRouter — stronger, needs a key</option></select>
+      <div id="sAi" class="${cfg.rewriter === 'ai' ? '' : 'hidden'}" style="margin-top:8px">
+        <input type="password" id="sOrKey" placeholder="${cfg.hasOrKey ? 'OpenRouter key saved — type to replace' : 'Paste your OpenRouter key'}" autocomplete="off">
+        <input id="sModel" list="sModels" placeholder="Model, e.g. type to search" value="${esc(cfg.orModel)}" style="margin-top:8px" autocomplete="off"><datalist id="sModels"></datalist>
+        <label class="consent" style="margin-top:8px"><input type="checkbox" id="sAiOk" ${cfg.aiConsent ? 'checked' : ''}><span>I understand passages are sent to OpenRouter and the model provider when I rewrite.</span></label>
+        <div class="note" id="sAiNote" style="margin-bottom:0">Models are billed per use by OpenRouter; models marked free cost nothing. <a href="https://openrouter.ai/keys" target="_blank" style="color:var(--accent)">Get a key</a></div></div></div>
     <div class="field"><label class="t">AI checker</label><select id="sProv">${Object.entries(cfg.providers).map(([k, v]) => `<option value="${k}" ${cfg.provider === k ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>
       <input type="password" id="sKey" placeholder="${cfg.hasKey ? 'API key saved — type to replace' : 'Paste your API key'}" style="margin-top:8px" autocomplete="off">
       <div class="note" id="sNote" style="margin-bottom:0"></div></div>
@@ -430,11 +449,22 @@ async function settingsDialog() {
     <div class="m-foot"><button class="btn primary" id="sDone">Done</button></div>`);
   const note = () => { const p = cfg.providers[m.querySelector('#sProv').value]; m.querySelector('#sNote').innerHTML = `${esc(p.quota)} <a href="${p.keyUrl}" target="_blank" style="color:var(--accent)">Get a key</a>${cfg.canEncrypt ? ' · stored encrypted on this PC' : ''}`; };
   note();
+  let loaded = false;
+  const loadModels = async () => { if (loaded) return; loaded = true; const r = await hz.ai.models(), dl = m.querySelector('#sModels');
+    if (!r.ok) { m.querySelector('#sAiNote').textContent = r.error + ' You can still type a model id.'; return; }
+    dl.innerHTML = r.models.map(x => `<option value="${esc(x.id)}">${esc(x.name)}${x.free ? ' (free)' : ''}</option>`).join('');
+    const sm = m.querySelector('#sModel'); if (!sm.value) { const pick = r.models.find(x => /anthropic\/claude.*sonnet/i.test(x.id)); if (pick) sm.value = pick.id; } };
+  if (cfg.rewriter === 'ai') loadModels();
+  m.querySelector('#sRw').onchange = e => { m.querySelector('#sAi').classList.toggle('hidden', e.target.value !== 'ai'); if (e.target.value === 'ai') loadModels(); };
   m.querySelector('#sTheme').onclick = e => { const v = e.target.dataset.v; if (!v) return; prefs.theme = v; savePrefs(); applyTheme(); m.querySelectorAll('#sTheme button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); };
   m.querySelector('#sPal').onclick = e => { const v = e.target.dataset.v; if (!v) return; prefs.palette = v; savePrefs(); applyTheme(); m.querySelectorAll('.sw').forEach(b => b.classList.toggle('on', b.dataset.v === v)); };
   m.querySelector('#sProv').onchange = async e => { await hz.settings.set({ provider: e.target.value }); note(); };
   m.querySelector('#sUpd').onclick = async () => { m.querySelector('#sUpdMsg').textContent = info.packaged ? 'Checking…' : 'Updates work in the installed app.'; if (info.packaged) { const ok = await hz.update.check(); if (!ok) m.querySelector('#sUpdMsg').textContent = 'Couldn’t reach the update server.'; } };
-  m.querySelector('#sDone').onclick = async () => { const k = m.querySelector('#sKey').value.trim(); if (k) { await hz.settings.set({ provider: m.querySelector('#sProv').value, key: k }); toast('API key saved', 'Stored on this computer.', '', 3000); } closeModal(); };
+  m.querySelector('#sDone').onclick = async () => {
+    const rw = m.querySelector('#sRw').value, ok = m.querySelector('#sAiOk').checked, ork = m.querySelector('#sOrKey').value.trim(), model = m.querySelector('#sModel').value.trim();
+    await hz.settings.set({ rewriter: rw, aiConsent: ok, orModel: model, ...(ork ? { orKey: ork } : {}) }); CFG = null;
+    if (rw === 'ai') { const c = await getCfg(); if (!aiReady(c)) toast('AI rewriting not ready', 'Add the OpenRouter key, pick a model and tick the consent box.', 'err', 7000); }
+    const k = m.querySelector('#sKey').value.trim(); if (k) { await hz.settings.set({ provider: m.querySelector('#sProv').value, key: k }); toast('API key saved', 'Stored on this computer.', '', 3000); } closeModal(); };
 }
 $('#btnSettings').onclick = settingsDialog;
 
