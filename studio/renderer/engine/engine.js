@@ -215,7 +215,7 @@ export function humanizeParagraph(orig, cur, o) {
       let c = rulesRewrite(masked, r, 0.55 + 0.45 * (k / Math.max(o.candidates - 1, 1)));
       if (!intact(c, items)) continue;
       c = unmask(c, items);
-      if (similarity(orig, c) < o.minSim) continue;
+      if (similarity(orig, c) < o.minSim || !sane(orig, c)) continue;
       const ratio = c.length / Math.max(orig.length, 1); if (ratio < 0.6 || ratio > 1.3) continue;
       cands.push([score(c), c, rank(c)]);
     }
@@ -236,7 +236,7 @@ export function candidatesFor(orig, cur, o) {
     let c = rulesRewrite(masked, r, 0.6 + 0.4 * (k / Math.max(o.tries - 1, 1)));
     if (!intact(c, items)) continue;
     c = unmask(c, items);
-    if (seen.has(c) || similarity(orig, c) < o.minSim) continue;
+    if (seen.has(c) || similarity(orig, c) < o.minSim || !sane(orig, c)) continue;
     const ratio = c.length / Math.max(orig.length, 1); if (ratio < 0.6 || ratio > 1.3) continue;
     seen.add(c); out.push(c);
   }
@@ -245,10 +245,22 @@ export function candidatesFor(orig, cur, o) {
 
 /** Is an AI rewrite safe to use? Same facts: numbers, URLs, quotes, citations kept; length and wording sane. */
 export function vet(orig, text) {
-  if (!text || text === orig) return false;
+  if (!text || text === orig || !sane(orig, text)) return false;
   const nums = t => (t.match(/\d[\d.,]*/g) || []).map(x => x.replace(/[.,]$/, '')).sort().join('|');
   if (nums(orig) !== nums(text)) return false;
   const [, items] = mask(orig); if (!items.every(s => text.includes(s))) return false;
   const ratio = text.length / Math.max(orig.length, 1); if (ratio < 0.55 || ratio > 1.5) return false;
   return similarity(orig, text) >= 0.3;
+}
+
+/** Quality gate for any rewrite: nothing it adds may look broken (doubled punctuation, repeated words, lost brackets...). */
+export function sane(orig, t) {
+  const n = (re, s) => (s.match(re) || []).length;
+  const RULES = [/[,;:!?]\s*[,;:]/g, /\.\s*,/g, /,{2,}|;{2,}|:{2,}/g, /\s[,.;:!?]/g, /[—–]\s*[—–]/g, /\b(?!had\b|that\b)(\w{2,}) \1\b/gi, /\bto to\b|\bof of\b|\bthe a\b|\ba the\b/gi];
+  for (const re of RULES) if (n(re, t) > n(re, orig)) return false;
+  for (const [a, b] of [['(', ')'], ['[', ']'], ['“', '”']]) if (n(new RegExp('\\' + a, 'g'), t) !== n(new RegExp('\\' + a, 'g'), orig) || n(new RegExp('\\' + b, 'g'), t) !== n(new RegExp('\\' + b, 'g'), orig)) return false;
+  if ((t.match(/"/g) || []).length % 2 !== (orig.match(/"/g) || []).length % 2) return false;
+  if (/^[A-Z]/.test(orig.trim()) && !/^[A-Z0-9"“(\[§]/.test(t.trim())) return false;
+  if (!/[.!?”")\]:]$/.test(t.trim()) && /[.!?”")\]]$/.test(orig.trim())) return false;
+  return true;
 }

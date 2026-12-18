@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('hz', {
   save: a => inv('file:save', a), saveTemp: a => inv('file:saveTemp', a), launch: p => inv('file:launch', p), reveal: p => inv('file:reveal', p),
   convert: a => inv('file:convert', a),
   settings: { get: () => inv('settings:get'), set: a => inv('settings:set', a) },
+  ng: { onPicked: cb => ipcRenderer.on('ng:picked', cb), rewrite: a => inv('ng:rewrite', a), status: () => inv('ng:status'), connect: () => inv('ng:connect') },
   ai: { models: () => inv('ai:models'), rewrite: a => inv('ai:rewrite', a) },
   recent: { get: () => inv('recent:get'), add: r => inv('recent:add', r) },
   check: { plan: a => inv('check:plan', a), run: a => inv('check:run', a), cancel: () => inv('check:cancel'), onProgress: f => on('check:progress', f) },

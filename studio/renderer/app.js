@@ -189,7 +189,18 @@ async function aiRewrite(b, n) {
   const r = await hz.ai.rewrite({ text: b.cur, n }); if (!r.ok) throw new Error(r.error);
   const ok = await engine('vet', { orig: b.orig, texts: r.texts }); return r.texts.filter((t, i) => ok[i]);
 }
+const ngReady = c => c.rewriter === 'notegpt' && c.ngConsent;
+async function ngRewrite(b) {
+  const job = b.ngJob || hz.ng.rewrite({ text: b.cur }); b.ngJob = null; const r = await job;
+  if (!r.ok) throw new Error(r.error);
+  const ok = await engine('vet', { orig: b.orig, texts: [r.text] }); return ok[0] ? r.text : null;
+}
 async function humanize(b) {
+  if (ngReady(await getCfg())) {
+    let t = await ngRewrite(b); if (!t) t = await ngRewrite(b);                     // one retry if it changed a fact or broke a quote
+    if (t) { b.stuck = false; b.hist.push({ text: b.cur, score: b.score }); b.touched = true; await setText(b, t); return true; }
+    // otherwise fall through to the built-in rules for this passage
+  }
   if (aiReady(await getCfg())) {
     let c = await aiRewrite(b, 1); if (!c.length) c = await aiRewrite(b, 2);
     if (!c.length) { b.stuck = true; b.stuckMsg = 'The AI rewrite changed facts or numbers, so your original was kept.'; return false; }
@@ -215,11 +226,13 @@ async function humanizeAll() {
   if (S.busy) return; const todo = visible().filter(isFlag); if (!todo.length) return;
   S.busy = true; $('#btnAll').disabled = true; $('#btnAll').innerHTML = '<i class="bspin"></i>Humanizing…';
   try {
-    const ai = aiReady(await getCfg()); let prev = null;
+    const cfgNow = await getCfg(), ai = aiReady(cfgNow) || ngReady(cfgNow), ng = ngReady(cfgNow); let prev = null;
+    if (ng) { setStatus('Checking your NoteGPT sign-in…'); const st = await hz.ng.status(); if (!st.signedIn) { toast('Sign in to NoteGPT first', 'Open Settings → Connect NoteGPT and sign in once.', 'err', 8000); return; } }
     for (const [i, b] of todo.entries()) {
       const t0 = performance.now(), old = S.sel; S.sel = b.idx; b.working = true;
       if (old != null && S.blocks[old] && S.blocks[old] !== b) paintBlock(S.blocks[old]);
       paintBlock(b); patchCard(b); const card = $(`.card[data-i="${b.idx}"]`); if (card) glide(card, true); glide(b.el, true);
+      if (ng) for (let j = i; j < Math.min(i + 3, todo.length); j++) if (!todo[j].ngJob) todo[j].ngJob = hz.ng.rewrite({ text: todo[j].cur });   // keep the two NoteGPT pages busy
       setStatus(`Humanizing ${i + 1} of ${todo.length}…`); setProg(i / todo.length);
       await frame();                                                        // let the highlight + card paint before the work starts
       for (let t = 0; t < (ai ? 1 : 3); t++) { const ok = await humanize(b); if (!ok || (!ai && b.score <= S.target)) break; }
@@ -455,7 +468,12 @@ async function settingsDialog() {
   const m = modal(`<h2>Settings</h2><p class="sub">Humanizer ${esc(info.version)}</p>
     <div class="field"><label class="t">Appearance</label><div class="seg" id="sTheme" style="display:flex">${['system', 'dark', 'light'].map(t => `<button data-v="${t}" class="${prefs.theme === t ? 'on' : ''}" style="flex:1">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div></div>
     <div class="field"><label class="t">Accent</label><div class="swatches" id="sPal"><div class="sw ${prefs.palette === 'auto' ? 'on' : ''}" data-v="auto" style="background:conic-gradient(#5EEAB0,#4FC3FF,#FF7A3D,#FF6B9A,#5EEAB0)" title="Auto — changes with the time of day"></div>${Object.entries(sw).map(([k, c]) => `<div class="sw ${prefs.palette === k ? 'on' : ''}" data-v="${k}" style="background:${c}" title="${k}"></div>`).join('')}</div></div>
-    <div class="field"><label class="t">Rewriting</label><select id="sRw"><option value="rules" ${cfg.rewriter !== 'ai' ? 'selected' : ''}>Built-in rules — offline, free (recommended)</option><option value="ai" ${cfg.rewriter === 'ai' ? 'selected' : ''}>AI through OpenRouter — stronger</option></select>
+    <div class="field"><label class="t">Rewriting</label><select id="sRw"><option value="rules" ${cfg.rewriter !== 'ai' ? 'selected' : ''}>Built-in rules — offline, free (recommended)</option><option value="notegpt" ${cfg.rewriter === 'notegpt' ? 'selected' : ''}>NoteGPT web humanizer — your own account</option><option value="ai" ${cfg.rewriter === 'ai' ? 'selected' : ''}>AI through OpenRouter — stronger</option></select>
+
+      <div id="sNg" class="${cfg.rewriter === 'notegpt' ? '' : 'hidden'}" style="margin-top:8px">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="btn sm" id="sNgConnect">Connect NoteGPT</button><select id="sNgMode" style="width:auto;height:34px"><option value="basic" ${cfg.ngMode !== 'premium' ? 'selected' : ''}>Basic (faster)</option><option value="premium" ${cfg.ngMode === 'premium' ? 'selected' : ''}>Premium (needs credits)</option></select><span id="sNgNote" style="color:var(--muted);font-size:13px">${cfg.ngTaught ? 'Output box learned' : 'Not set up yet'}</span></div>
+        <label class="consent" style="margin-top:8px"><input type="checkbox" id="sNgOk" ${cfg.ngConsent ? 'checked' : ''}><span>I understand flagged passages are sent to notegpt.io, under my own NoteGPT account and its limits.</span></label>
+        <div class="note" style="margin-bottom:0">Click <b>Connect NoteGPT</b>: sign in, humanize any sample text, then click the rewritten text once. Close the window and you're set. If a passage can't be rewritten there, the built-in rules handle it.</div></div>
       <div id="sAi" class="${cfg.rewriter === 'ai' ? '' : 'hidden'}" style="margin-top:8px">
         ${cfg.embedded ? '<div class="note" style="margin-bottom:0">AI access is built into this app — no key needed.</div>' : `<input type="password" id="sOrKey" placeholder="${cfg.hasOrKey ? 'OpenRouter key saved — type to replace' : 'Paste your OpenRouter key'}" autocomplete="off">`}
         <input id="sModel" list="sModels" placeholder="Model, e.g. type to search" value="${esc(cfg.orModel)}" style="margin-top:8px" autocomplete="off"><datalist id="sModels"></datalist>
@@ -473,20 +491,21 @@ async function settingsDialog() {
   note();
   const lnote = () => { const n = S.learned || 0; m.querySelector('#sLearn').textContent = n >= 40 ? `Learned from ${n} checked passages — active` : `Learned from ${n} checked passages — activates at 40`; }; lnote();
   m.querySelector('#sLearnReset').onclick = async () => { await engine('learnReset', {}); localStorage.removeItem(learnKey); S.learned = 0; lnote(); };
+  m.querySelector('#sNgConnect').onclick = async () => { m.querySelector('#sNgNote').textContent = 'NoteGPT window is open…'; hz.ng.onPicked && hz.ng.onPicked(() => { m.querySelector('#sNgNote').textContent = 'Output box learned'; }); await hz.ng.connect(); CFG = null; const c = await getCfg(); m.querySelector('#sNgNote').textContent = c.ngTaught ? 'Output box learned' : 'Not taught yet (the app will still try to find it)'; };
   let loaded = false;
   const loadModels = async () => { if (loaded) return; loaded = true; const r = await hz.ai.models(), dl = m.querySelector('#sModels');
     if (!r.ok) { m.querySelector('#sAiNote').textContent = r.error + ' You can still type a model id.'; return; }
     dl.innerHTML = r.models.map(x => `<option value="${esc(x.id)}">${esc(x.name)}${x.free ? ' (free)' : ''}</option>`).join('');
     const sm = m.querySelector('#sModel'); if (!sm.value) { const pick = r.models.find(x => /anthropic\/claude.*sonnet/i.test(x.id)); if (pick) sm.value = pick.id; } };
   if (cfg.rewriter === 'ai') loadModels();
-  m.querySelector('#sRw').onchange = e => { m.querySelector('#sAi').classList.toggle('hidden', e.target.value !== 'ai'); if (e.target.value === 'ai') loadModels(); };
+  m.querySelector('#sRw').onchange = e => { m.querySelector('#sNg').classList.toggle('hidden', e.target.value !== 'notegpt'); m.querySelector('#sAi').classList.toggle('hidden', e.target.value !== 'ai'); if (e.target.value === 'ai') loadModels(); };
   m.querySelector('#sTheme').onclick = e => { const v = e.target.dataset.v; if (!v) return; prefs.theme = v; savePrefs(); applyTheme(); m.querySelectorAll('#sTheme button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); };
   m.querySelector('#sPal').onclick = e => { const v = e.target.dataset.v; if (!v) return; prefs.palette = v; savePrefs(); applyTheme(); m.querySelectorAll('.sw').forEach(b => b.classList.toggle('on', b.dataset.v === v)); };
   m.querySelector('#sProv').onchange = async e => { await hz.settings.set({ provider: e.target.value }); note(); };
   m.querySelector('#sUpd').onclick = async () => { m.querySelector('#sUpdMsg').textContent = info.packaged ? 'Checking…' : 'Updates work in the installed app.'; if (info.packaged) { const ok = await hz.update.check(); if (!ok) m.querySelector('#sUpdMsg').textContent = 'Couldn’t reach the update server.'; } };
   m.querySelector('#sDone').onclick = async () => {
     const rw = m.querySelector('#sRw').value, ok = m.querySelector('#sAiOk').checked, ork = (m.querySelector('#sOrKey') || { value: '' }).value.trim(), model = m.querySelector('#sModel').value.trim();
-    await hz.settings.set({ styleSample: m.querySelector('#sSample').value.trim(), rewriter: rw, aiConsent: ok, orModel: model, ...(ork ? { orKey: ork } : {}) }); CFG = null;
+    await hz.settings.set({ ngMode: m.querySelector('#sNgMode').value, ngConsent: m.querySelector('#sNgOk').checked, styleSample: m.querySelector('#sSample').value.trim(), rewriter: rw, aiConsent: ok, orModel: model, ...(ork ? { orKey: ork } : {}) }); CFG = null;
     if (rw === 'ai') { const c = await getCfg(); if (!aiReady(c)) toast('AI rewriting not ready', 'Add the OpenRouter key, pick a model and tick the consent box.', 'err', 7000); }
     const k = m.querySelector('#sKey').value.trim(); if (k) { await hz.settings.set({ provider: m.querySelector('#sProv').value, key: k }); toast('API key saved', 'Stored on this computer.', '', 3000); } closeModal(); };
 }

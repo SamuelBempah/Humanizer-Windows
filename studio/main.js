@@ -25,7 +25,7 @@ function createMain() {
     titleBarStyle: 'hidden', titleBarOverlay: { color: '#0C0B0A', symbolColor: '#F3EDE2', height: 44 },
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
   });
-  win.setMenuBarVisibility(false);
+  win.setMenuBarVisibility(false); win.on('closed', () => ng.shutdown());
   win.loadURL('app://renderer/index.html');
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', e => e.preventDefault());
@@ -78,16 +78,19 @@ ipcMain.handle('file:convert', async (e, { path: src, to }) => {
 // ------------------------------------------------------------------------- settings / recents
 ipcMain.handle('settings:get', () => {
   const s = readJson('settings.json', {});
-  return { provider: s.provider || 'openrouter', hasKey: !!s.keyEnc, hasOrKey: !!(s.orKeyEnc || embedded.orKey), embedded: !!embedded.orKey, aiAsked: !!s.aiAsked, orModel: orModelOf(s), rewriter: s.rewriter || 'rules', aiConsent: !!s.aiConsent, styleSample: s.styleSample || '', canEncrypt: safeStorage.isEncryptionAvailable(), providers: Object.fromEntries(Object.entries(PROVIDERS).map(([k, v]) => [k, { name: v.name, host: v.host, quota: v.quota, keyUrl: v.keyUrl }])) };
+  return { provider: s.provider || 'openrouter', hasKey: !!s.keyEnc, hasOrKey: !!(s.orKeyEnc || embedded.orKey), embedded: !!embedded.orKey, aiAsked: !!s.aiAsked, orModel: orModelOf(s), rewriter: s.rewriter || 'rules', aiConsent: !!s.aiConsent, ngMode: s.ngMode || 'basic', ngTaught: !!s.ngOutSel, ngConsent: !!s.ngConsent, styleSample: s.styleSample || '', canEncrypt: safeStorage.isEncryptionAvailable(), providers: Object.fromEntries(Object.entries(PROVIDERS).map(([k, v]) => [k, { name: v.name, host: v.host, quota: v.quota, keyUrl: v.keyUrl }])) };
 });
 const enc = v => safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(v).toString('base64') : 'plain:' + Buffer.from(v).toString('base64');
 const dec = v => { if (!v) return ''; try { return v.startsWith('plain:') ? Buffer.from(v.slice(6), 'base64').toString() : safeStorage.decryptString(Buffer.from(v, 'base64')); } catch { return ''; } };
-ipcMain.handle('settings:set', (e, { provider, key, orKey, orModel, rewriter, aiConsent, aiAsked, styleSample }) => {
+ipcMain.handle('settings:set', (e, { provider, key, orKey, orModel, rewriter, aiConsent, aiAsked, styleSample, ngMode, ngOutSel, ngConsent }) => {
   const s = readJson('settings.json', {});
   if (provider) s.provider = provider;
   if (typeof orKey === 'string') { if (!orKey) delete s.orKeyEnc; else s.orKeyEnc = enc(orKey); }
   if (typeof orModel === 'string') s.orModel = orModel;
-  if (rewriter === 'rules' || rewriter === 'ai') s.rewriter = rewriter;
+  if (rewriter === 'rules' || rewriter === 'ai' || rewriter === 'notegpt') s.rewriter = rewriter;
+  if (ngMode === 'basic' || ngMode === 'premium') s.ngMode = ngMode;
+  if (typeof ngOutSel === 'string') s.ngOutSel = ngOutSel.slice(0, 600);
+  if (typeof ngConsent === 'boolean') s.ngConsent = ngConsent;
   if (typeof aiConsent === 'boolean') s.aiConsent = aiConsent;
   if (typeof aiAsked === 'boolean') s.aiAsked = aiAsked;
   if (typeof styleSample === 'string') s.styleSample = styleSample.slice(0, 3000);
@@ -98,6 +101,14 @@ ipcMain.handle('settings:set', (e, { provider, key, orKey, orModel, rewriter, ai
 });
 const getKey = () => { const s = readJson('settings.json', {}); if (!s.keyEnc) return ''; try { return s.keyEnc.startsWith('plain:') ? Buffer.from(s.keyEnc.slice(6), 'base64').toString() : safeStorage.decryptString(Buffer.from(s.keyEnc, 'base64')); } catch { return ''; } };
 const AI = require('./ai');
+const { NoteGPT } = require('./notegpt');
+const ng = new NoteGPT(() => readJson('settings.json', {}));
+ipcMain.handle('ng:rewrite', async (e, { text }) => {
+  const s = readJson('settings.json', {}); if (!s.ngConsent) return { ok: false, error: 'Turn on NoteGPT rewriting in Settings first.' };
+  try { return { ok: true, text: await ng.rewrite(String(text).slice(0, 15000)) }; } catch (err) { return { ok: false, error: err.message }; }
+});
+ipcMain.handle('ng:status', async () => ({ signedIn: await ng.signedIn() }));
+ipcMain.handle('ng:connect', async () => { await ng.connect(sel => { const s = readJson('settings.json', {}); s.ngOutSel = sel; writeJson('settings.json', s); win && win.webContents.send('ng:picked'); }); return { ok: true }; });
 const embedded = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'embedded.json'), 'utf8').replace(/^\uFEFF/, '')); } catch { return {}; } })();
 const orKeyOf = s => dec(s.orKeyEnc) || embedded.orKey || '', orModelOf = s => s.orModel || embedded.orModel || require('./ai').DEFAULT_MODEL;
 ipcMain.handle('ai:models', async () => { try { return { ok: true, models: await AI.listModels() }; } catch (e) { return { ok: false, error: e.message }; } });
